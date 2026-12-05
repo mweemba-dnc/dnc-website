@@ -1,263 +1,148 @@
-#!/usr/bin/env node
-/*
- * DNC hard rule, Editorial Design Standard 2026-08-29:
- * every surface where a piece is seen BEFORE it is read must be a real
- * documentary photograph. That means the Insights listing card and the
- * Open Graph share image. Typographic-only or stat-only preview images, and
- * generated SVG thumbnails, are retired.
- *
- * THIS SCRIPT REPAIRS, IT DOES NOT MERELY REFUSE. Changed 21 November 2026.
- *
- * It used to fail the Netlify build on any breach. That turned out to be a bad
- * control. On 13 November one Insight shipped with a generated SVG card and no
- * share photograph. The build stopped, and because a stopped build deploys
- * nothing, the ENTIRE SITE froze: every later piece was held back by one bad
- * thumbnail, and dakantembe.com served October content for a month while the
- * repository already held November's. One piece failing must never take the
- * whole site down with it.
- *
- * The order is now repair, then refuse. If a card or a share image breaches the
- * rule, this looks for a real photograph that already belongs to that piece,
- * rewrites the markup to use it, and lets the build continue, reporting loudly
- * what it repaired so the source can be corrected properly. It stops the build
- * only when a piece has no photograph anywhere to repair with, which is the one
- * case where continuing would put a rule breach in front of a reader.
- *
- * Repairs are written into the publish directory, so the deploy is correct even
- * though the repository still holds the unrepaired source.
- *
- * Retrofit allowlist: pieces published before the rule. Remove a slug from this
- * list once its card is rebuilt on a photograph. Do not add new slugs.
- */
-const fs = require('fs');
-const path = require('path');
-
-const ROOT = path.join(__dirname, '..');
-const LEGACY_CARD = new Set([
-  'insight-food-loss-index.html',   // generated SVG thumbnail, predates the rule
-]);
-const LEGACY_OG = new Set([
-  'insight-smallholders-invisible.html', // generic og-image.png, predates the rule
-  'insight-food-loss-index.html',        // generic og-image.png, predates the rule
-]);
-
-// real pixel dimensions of a JPEG, read from its SOF marker, no dependencies
-function jpegSize(file) {
-  const b = fs.readFileSync(file);
-  if (b[0] !== 0xFF || b[1] !== 0xD8) return null;
-  let i = 2;
-  while (i < b.length - 9) {
-    if (b[i] !== 0xFF) { i++; continue; }
-    const m = b[i + 1];
-    if (m >= 0xC0 && m <= 0xCF && m !== 0xC4 && m !== 0xC8 && m !== 0xCC)
-      return { height: b.readUInt16BE(i + 5), width: b.readUInt16BE(i + 7) };
-    i += 2 + b.readUInt16BE(i + 2);
-  }
-  return null;
-}
-
-const errors = [];
-const warnings = [];
-const repairs = [];
-const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
-const write = (f, s) => fs.writeFileSync(path.join(ROOT, f), s, 'utf8');
-
-let insights = read('insights.html');
-let insightsDirty = false;
-
-// Every JPEG in the repo root, so a repair can find the photograph that belongs
-// to a piece rather than inventing one. Scored on shared words with the slug, so
-// insight-lender-memory-repayment.html finds insight-lender-memory-og.jpg.
-const FALLBACK = 'insight-fallback-og.jpg';
-const JPEGS = fs.readdirSync(ROOT)
-  .filter(f => /\.jpe?g$/i.test(f) && !/^og-image\./i.test(f) && f !== FALLBACK);
-
-/*
- * LAST RESORT, added 21 November 2026. A piece with no photograph of its own used
- * to stop the build, and a stopped build froze the whole site. A generic but real
- * documentary photograph keeps the rule (the rule is a real photograph, not a
- * unique one), keeps the site publishing on its days, and the loud report is what
- * gets the proper image made. Shipping a generic photograph is a small cost;
- * freezing the site for a month is not.
- */
-function fallback(minWidth) {
-  const abs = path.join(ROOT, FALLBACK);
-  if (!fs.existsSync(abs)) return null;
-  if (minWidth) { const d = jpegSize(abs); if (!d || d.width < minWidth) return null; }
-  return FALLBACK;
-}
-function words(s) {
-  return ('' + s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ')
-    .filter(w => w.length > 2 && w !== 'insight' && w !== 'html' && w !== 'jpg' && w !== 'jpeg');
-}
-function photoFor(slug, minWidth) {
-  const want = words(slug);
-  let best = null, bestScore = 0;
-  for (const f of JPEGS) {
-    const have = words(f);
-    let score = 0;
-    for (const w of want) if (have.includes(w)) score++;
-    if (score < 2) continue;                       // needs a real name match, not a guess
-    if (minWidth) {
-      const d = jpegSize(path.join(ROOT, f));
-      if (!d || d.width < minWidth) continue;
-    }
-    // prefer the dedicated share image, then the hero, then anything matching
-    if (/-og\.jpe?g$/i.test(f)) score += 2;
-    else if (/-hero\.jpe?g$/i.test(f)) score += 1;
-    if (score > bestScore) { bestScore = score; best = f; }
-  }
-  return best;
-}
-
-const slugs = [...new Set([...insights.matchAll(/href="(insight-[a-z0-9-]+\.html)"/g)].map(m => m[1]))];
-if (!slugs.length) errors.push('insights.html: no insight pages linked, the listing looks broken');
-
-for (const slug of slugs) {
-  let page = read(slug);
-  let pageDirty = false;
-
-  const ogRaw = (page.match(/<meta property="og:image" content="([^"]*)"/) || [])[1] || '';
-  const ogFile = ogRaw.replace(/^https?:\/\/[^/]+\//, '');
-  const ogIsPhoto = /\.jpe?g$/i.test(ogFile) && !/^og-image\./i.test(ogFile)
-    && fs.existsSync(path.join(ROOT, ogFile));
-  const desc = (page.match(/<meta property="og:description" content="([^"]*)"/) || [])[1] || '';
-  const title = (page.match(/<meta property="og:title" content="([^"]*)"/) || [])[1] || slug;
-
-  // ---- 1. the listing card thumbnail ----
-  const cardRe = new RegExp(`<a class="card" href="${slug.replace(/[.]/g, '\\.')}"[\\s\\S]*?</a>`);
-  const card = insights.match(cardRe);
-  if (!card) { errors.push(`${slug}: linked from insights.html but no card markup found`); }
-  else {
-    const thumbRe = /<div class="lthumb"[\s\S]*?<\/div>/;
-    const thumb = card[0].match(thumbRe);
-    const label = `${slug}: listing card`;
-    if (!thumb) errors.push(`${label} has no .lthumb thumbnail`);
-    else if (LEGACY_CARD.has(slug)) warnings.push(`${label} is a pre-rule treatment awaiting retrofit`);
-    else {
-      const img = /<svg/i.test(thumb[0]) ? null : thumb[0].match(/<img\b[^>]*>/i);
-      const src = img ? ((img[0].match(/src="([^"]*)"/) || [])[1] || '') : '';
-      const alt = img ? ((img[0].match(/alt="([^"]*)"/) || [])[1] || '') : '';
-      const srcOk = /^data:image\/(jpeg|jpg)/i.test(src) || /\.jpe?g$/i.test(src);
-      const altOk = alt.trim().length >= 15;
-
-      if (img && srcOk && altOk) {
-        // compliant, nothing to do
-      } else {
-        // REPAIR. Use the piece's own share photograph if it has one, else the
-        // best-matching photograph in the repo. Only refuse if there is none.
-        let photo = ogIsPhoto ? ogFile : photoFor(slug, 0);
-        let usedFallback = false;
-        if (!photo) { photo = fallback(0); usedFallback = !!photo; }
-        if (!photo) {
-          if (!img) errors.push(`${label} is a generated SVG or has no <img>, and this piece has no photograph in the repo to repair it with. Add a documentary photograph.`);
-          else if (!srcOk) errors.push(`${label} src is not a photograph (got "${src.slice(0, 40)}") and there is no photograph for this piece to repair it with.`);
-          else errors.push(`${label} needs descriptive alt text (got "${alt}") and no replacement photograph was found.`);
-        } else {
-          const newAlt = altOk ? alt
-            : (desc ? desc.replace(/"/g, '&quot;').split(/(?<=\.)\s/)[0].slice(0, 150)
-                    : 'Documentary photograph from the Insight: ' + title.replace(/"/g, '&quot;'));
-          const newThumb = `<div class="lthumb"><img src="${photo}" alt="${newAlt}" loading="lazy" decoding="async"></div>`;
-          const fixedCard = card[0].replace(thumbRe, newThumb);
-          insights = insights.replace(card[0], fixedCard);
-          insightsDirty = true;
-          repairs.push(`${label} rebuilt on ${photo}` + (altOk ? '' : ', alt text taken from the share description') + (usedFallback ? '. THIS IS THE GENERIC FALLBACK PHOTOGRAPH, not this piece\'s own. Make it a real one.' : ''));
-        }
-      }
-    }
-  }
-
-  // ---- 2. the share image ----
-  const label = `${slug}: share image`;
-  if (!ogRaw) {
-    errors.push(`${label} has no og:image and the page markup cannot be repaired safely`);
-  } else if (LEGACY_OG.has(slug)) {
-    warnings.push(`${label} is a pre-rule fallback awaiting retrofit`);
-  } else {
-    const generic = /^og-image\.(png|jpe?g)$/i.test(ogFile);
-    const notJpeg = !/\.jpe?g$/i.test(ogFile);
-    const missing = !fs.existsSync(path.join(ROOT, ogFile));
-
-    if (generic || notJpeg || missing) {
-      // REPAIR. A share image must be this piece's own photograph at 1200x630.
-      let photo = photoFor(slug, 1200);
-      let usedFallback = false;
-      if (!photo) { photo = fallback(1200); usedFallback = !!photo; }
-      if (!photo) {
-        if (generic) errors.push(`${label} falls back to the generic ${ogFile}, and this piece has no photograph of at least 1200 wide to repair it with. Every Insight needs its own photograph at 1200x630.`);
-        else if (notJpeg) errors.push(`${label} is "${ogFile}". A photographic share image is a JPEG; a PNG here usually means a rendered graphic, and no photograph was found to replace it.`);
-        else errors.push(`${label} points at ${ogFile}, which is not in the repo, and no replacement photograph was found.`);
-      } else {
-        const dim = jpegSize(path.join(ROOT, photo));
-        const abs = 'https://www.dakantembe.com/' + photo;
-        page = page.split(ogRaw).join(abs);
-        page = page.replace(/<meta property="og:image:type" content="[^"]*"/,
-          '<meta property="og:image:type" content="image/jpeg"');
-        if (dim) {
-          page = page.replace(/<meta property="og:image:width" content="[^"]*"/,
-            `<meta property="og:image:width" content="${dim.width}"`);
-          page = page.replace(/<meta property="og:image:height" content="[^"]*"/,
-            `<meta property="og:image:height" content="${dim.height}"`);
-        }
-        pageDirty = true;
-        repairs.push(`${label} repointed to ${photo}` + (dim ? ` (${dim.width}x${dim.height})` : '') + (usedFallback ? '. THIS IS THE GENERIC FALLBACK PHOTOGRAPH, not this piece\'s own. Make it a real one.' : ''));
-      }
-    } else {
-      // compliant file, so only the declared dimensions and the twitter tag can be wrong
-      const dim = jpegSize(path.join(ROOT, ogFile));
-      if (!dim) warnings.push(`${label} could not be measured, dimensions not verified`);
-      else {
-        if (dim.width < 1200 || dim.height < 600)
-          errors.push(`${label} is ${dim.width}x${dim.height}. A large share card needs at least 1200x600.`);
-        for (const [tag, want] of [['og:image:width', dim.width], ['og:image:height', dim.height]]) {
-          const got = (page.match(new RegExp(`<meta property="${tag}" content="([^"]*)"`)) || [])[1];
-          if (got === undefined) { errors.push(`${label} is missing ${tag}`); }
-          else if (Number(got) !== want) {
-            page = page.replace(new RegExp(`<meta property="${tag}" content="[^"]*"`),
-              `<meta property="${tag}" content="${want}"`);
-            pageDirty = true;
-            repairs.push(`${label} ${tag} corrected from ${got} to ${want}`);
-          }
-        }
-      }
-    }
-
-    // twitter:image must match whatever og:image now is
-    const ogNow = (page.match(/<meta property="og:image" content="([^"]*)"/) || [])[1] || '';
-    const tw = (page.match(/<meta name="twitter:image" content="([^"]*)"/) || [])[1];
-    if (tw === undefined) errors.push(`${label} has no twitter:image`);
-    else if (tw !== ogNow) {
-      page = page.replace(/<meta name="twitter:image" content="[^"]*"/,
-        `<meta name="twitter:image" content="${ogNow}"`);
-      pageDirty = true;
-      repairs.push(`${label} twitter:image aligned to og:image`);
-    }
-  }
-
-  if (pageDirty) write(slug, page);
-}
-
-if (insightsDirty) write('insights.html', insights);
-
-const say = s => process.stdout.write(s + '\n');
-say(`\nDNC image rule: checked ${slugs.length} insight pages`);
-warnings.forEach(w => say(`  pending retrofit: ${w}`));
-
-if (repairs.length) {
-  say('\nREPAIRED IN THIS BUILD, so the deploy is correct but the source is not:\n');
-  repairs.forEach(r => say(`  fixed ${r}`));
-  say('\nThe site is publishing. Correct these at source so the repair is not needed again.');
-}
-
-if (errors.length) {
-  say('\nBUILD STOPPED. These pieces breach the Editorial Design Standard hard rule');
-  say('(2026-08-29) and there was no photograph available to repair them with:\n');
-  errors.forEach(e => say(`  x ${e}`));
-  say('\nAdd a real documentary photograph for the piece, or if it genuinely predates');
-  say('the rule add it to the retrofit allowlist in tools/check-insight-images.js with');
-  say('a dated comment. Nothing else about the site is wrong; one piece is holding it.\n');
-  process.exit(1);
-}
-
-if (!repairs.length) say('  all listing cards and share images are photograph-based\n');
-else say('');
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Zambia has 139,000 registered cooperatives. About 10,000 file their returns. | DNC</title><meta name="description" content="Zambia&#39;s cooperative register counts groups that have signed up. It was never built to show which of them trade, keep books and pay their members. The fix is not fewer cooperatives. It is a record of what actually moves through each one, held for each member."><link rel="canonical" href="https://www.dakantembe.com/insight-cooperative-register.html"><meta name="robots" content="index,follow,max-image-preview:large"><meta name="theme-color" content="#0F2133"><meta property="og:type" content="article"><meta property="og:site_name" content="Daka Ntembe Corporation"><meta property="og:title" content="Zambia has 139,000 registered cooperatives. About 10,000 file their returns."><meta property="og:description" content="Zambia&#39;s cooperative register counts groups that have signed up. It was never built to show which of them trade, keep books and pay their members. The fix is not fewer cooperatives. It is a record of what actually moves through each one, held for each member."><meta property="og:url" content="https://www.dakantembe.com/insight-cooperative-register.html"><meta property="og:image" content="https://www.dakantembe.com/insight-cooperative-register-og.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:type" content="image/jpeg"><meta property="og:image:alt" content="A Zambian farmer holding up freshly harvested maize cobs in a field"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="Zambia has 139,000 registered cooperatives. About 10,000 file their returns."><meta name="twitter:description" content="Zambia&#39;s cooperative register counts groups that have signed up. It was never built to show which of them trade, keep books and pay their members. The fix is not fewer cooperatives. It is a record of what actually moves through each one, held for each member."><meta name="twitter:image" content="https://www.dakantembe.com/insight-cooperative-register-og.jpg"><link rel="icon" href="/favicon.ico" sizes="any"><link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png"><link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"><link rel="manifest" href="/site.webmanifest"><link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700&family=Inter:wght@400;450;500&family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;1,9..144,400&display=swap" rel="stylesheet"><link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700&family=Inter:wght@400;450;500&family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;1,9..144,400&display=swap" rel="stylesheet"><script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"Zambia has 139,000 registered cooperatives. About 10,000 file their returns.","description":"Zambia's cooperative register counts groups that have signed up. It was never built to show which of them trade, keep books and pay their members. The fix is not fewer cooperatives. It is a record of what actually moves through each one, held for each member.","datePublished":"2026-12-04","dateModified":"2026-12-04","image":"https://www.dakantembe.com/insight-cooperative-register-og.jpg","inLanguage":"en","isAccessibleForFree":true,"articleSection":"Insights","keywords":"cooperatives, farmer groups, annual returns, Farmer Input Support Programme, FISP, e-voucher, group lending, member records, Zambia","author":{"@type":"Organization","name":"Daka Ntembe Corporation","alternateName":"DNC"},"publisher":{"@type":"Organization","name":"Daka Ntembe Corporation","alternateName":"DNC","url":"https://www.dakantembe.com","logo":{"@type":"ImageObject","url":"https://www.dakantembe.com/favicon-512.png"}},"mainEntityOfPage":"https://www.dakantembe.com/insight-cooperative-register.html","about":["farmer cooperatives","smallholder finance","agricultural credit","Zambia"]}</script><script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://www.dakantembe.com/"},{"@type":"ListItem","position":2,"name":"Insights","item":"https://www.dakantembe.com/insights.html"},{"@type":"ListItem","position":3,"name":"Cooperative register","item":"https://www.dakantembe.com/insight-cooperative-register.html"}]}</script><style>*{box-sizing:border-box;margin:0;padding:0}
+:root{--ink:#0F2133;--ember:#EE6C3A;--cream:#F7F0E2;--paper:#FBF7EF;--card:#17324C;--line:#E4DBC9;--muted:#5E5952;--navy2:#0B1A28}
+html{scroll-behavior:smooth}
+body{font-family:'Inter',sans-serif;background:var(--paper);color:var(--ink);-webkit-font-smoothing:antialiased;line-height:1.7;font-size:17px}
+a{color:inherit;text-decoration:none}
+.wrap{max-width:1120px;margin:0 auto;padding:0 32px}
+h1,h2,h3{font-family:'Sora',sans-serif;font-weight:600;letter-spacing:-.3px;line-height:1.15;color:var(--ink)}
+.eyebrow{font-family:'Inter';font-weight:600;font-size:12px;letter-spacing:2.5px;text-transform:uppercase;color:var(--muted)}
+.eyebrow::before{content:"";display:inline-block;width:22px;height:2px;background:var(--ember);border-radius:2px;vertical-align:middle;margin:-2px 12px 0 0}
+.lnk{display:inline-block;font-weight:500;font-size:15px;color:var(--ink);border-bottom:1.5px solid var(--ember);padding-bottom:2px;transition:.2s}
+.lnk:hover{color:var(--ember)}
+.lnk.light{color:var(--cream);border-color:rgba(247,240,226,.5)}.lnk.light:hover{border-color:var(--cream)}
+.btn{display:inline-block;background:var(--ember);color:#F7F0E2;font-weight:600;font-size:15px;padding:15px 30px;border-radius:2px;transition:background .2s,transform .2s}
+.btn:hover{background:#e05a28;transform:translateY(-2px)}
+nav.bar{position:sticky;top:0;z-index:50;background:rgba(251,247,239,.9);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+nav.bar .wrap{display:flex;align-items:center;justify-content:space-between;height:76px}
+.nav-r{display:flex;align-items:center;gap:26px}
+.nav-r a{font-size:15px;font-weight:450;color:var(--ink);opacity:.78;transition:opacity .2s}.nav-r a:hover{opacity:1}
+.nav-r a.on{opacity:1;border-bottom:2px solid var(--ember);padding-bottom:3px}
+.nav-r a.contact{opacity:1;border-bottom:1.5px solid var(--ink);padding-bottom:2px}
+.navbtn{display:none;background:none;border:0;cursor:pointer;padding:6px;margin:-6px;line-height:0;color:var(--ink)}@media(max-width:1060px){nav.bar .wrap{position:static}.navbtn{display:block}.nav-r{position:absolute;top:76px;left:0;right:0;z-index:60;flex-direction:column;align-items:stretch;gap:0;background:var(--paper);border-top:1px solid var(--line);border-bottom:1px solid var(--line);box-shadow:0 14px 30px rgba(15,33,51,.10);padding:4px 0;display:none}nav.bar.open .nav-r{display:flex}.nav-r a,.nav-r a.on,.nav-r a.contact{padding:15px 32px;font-size:17px;opacity:.92;border-bottom:1px solid rgba(228,219,201,.5)}.nav-r a.on{opacity:1;border-left:3px solid var(--ember)}.nav-r a:last-child{border-bottom:0}}
+.phero{background:var(--ink);color:var(--cream);padding:94px 0 82px}
+.phero .eyebrow{color:rgba(247,240,226,.7)}
+.phero h1{color:var(--cream);font-size:clamp(32px,4.4vw,50px);max-width:20ch;margin:16px 0 0;font-weight:600}
+.phero p{color:rgba(247,240,226,.86);font-size:19px;max-width:56ch;margin:20px 0 0}
+section{padding:94px 0}
+section.alt{background:var(--cream)}
+.rule{height:1px;background:var(--line);border:0}
+h2.big{font-size:clamp(25px,3.2vw,32px);max-width:22ch}
+.lede{font-size:20px;line-height:1.6;max-width:60ch;margin-top:18px}
+.prose p{font-size:17.5px;color:#3a4550;max-width:66ch;margin-top:18px}
+.sub{font-size:16.5px;color:var(--muted);max-width:62ch;margin-top:16px}
+.mt{margin-top:26px}
+.two{display:grid;grid-template-columns:.85fr 1.15fr;gap:56px;align-items:start}
+.two.pic{grid-template-columns:1fr 1fr;align-items:center}
+.two.rev .txt{order:2}
+.photo{border-radius:6px;overflow:hidden;aspect-ratio:4/3}
+.photo img{width:100%;height:100%;object-fit:cover;display:block}
+@media(max-width:820px){.two,.two.pic{grid-template-columns:1fr;gap:26px}.two.rev .txt{order:0}}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:22px;margin-top:44px}
+.card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:30px}
+.card.alt{background:var(--paper)}
+.card h3{font-size:19px;font-weight:600}.card p{color:var(--muted);font-size:15px;margin-top:10px}
+.card .lk{display:inline-block;margin-top:14px;color:var(--ember);font-weight:600;font-size:14px}.card .lk:after{content:" \2192"}
+@media(max-width:820px){.grid3{grid-template-columns:1fr}}
+.ladder .step{display:flex;gap:22px;padding:22px 0;border-top:1px solid var(--line)}
+.ladder .n{flex:none;width:40px;height:40px;border-radius:50%;background:var(--ink);color:var(--cream);font-family:'Sora';font-weight:600;display:flex;align-items:center;justify-content:center}
+.ladder h3{font-size:19px;font-weight:600}.ladder p{color:var(--muted);font-size:16px;margin-top:8px;max-width:64ch}
+.team{display:grid;grid-template-columns:repeat(3,1fr);gap:30px 28px;margin-top:44px}
+.tm .av{width:84px;height:84px;border-radius:50%;overflow:hidden;background:var(--cream);border:1px solid var(--line)}.tm .av img{width:100%;height:100%;object-fit:cover;display:block}
+.tm h3{font-size:17px;font-weight:600;margin-top:16px}.tm .role{font-size:13px;font-weight:600;letter-spacing:.4px;color:var(--ember);margin-top:4px}.tm p{font-size:14px;color:var(--muted);margin-top:10px;line-height:1.5}
+@media(max-width:820px){.team{grid-template-columns:1fr}}
+.chips{display:flex;flex-wrap:wrap;gap:10px;margin-top:30px}
+.chips span{font-size:12.5px;font-weight:600;color:var(--ink);border:1px solid var(--line);border-radius:30px;padding:7px 15px;background:#fff}
+.kv{display:grid;grid-template-columns:repeat(2,1fr);margin-top:40px;border-top:1px solid var(--line)}
+.kv .row{padding:22px 30px 22px 0;border-bottom:1px solid var(--line)}
+.kv .row:nth-child(even){padding-left:36px;border-left:1px solid var(--line)}
+.kv b{font-family:'Sora';font-weight:600;font-size:16px;display:block}.kv span{color:var(--muted);font-size:15px;display:block;margin-top:6px}
+@media(max-width:820px){.kv{grid-template-columns:1fr}.kv .row:nth-child(even){padding-left:0;border-left:0}}
+.diagram{margin:26px auto 6px;max-width:960px}.diagram svg{width:100%;height:auto;display:block}.diagram.map{max-width:820px}
+.fullbleed{width:100%;margin:0;line-height:0;position:relative}.fullbleed img{width:100%;height:clamp(300px,42vw,480px);object-fit:cover;display:block}.fullbleed .scr{position:absolute;inset:0;background:linear-gradient(to top,rgba(15,33,51,.28),rgba(15,33,51,0) 45%)}
+.ladderviz{margin:20px auto 4px;max-width:1000px}.ladderviz svg{width:100%;height:auto;display:block}
+.signature{margin:26px auto 6px;max-width:1000px}.signature svg{width:100%;height:auto;display:block}
+.creed{background:var(--navy2);color:var(--cream);text-align:center}.creed .wrap{padding:96px 32px;max-width:900px}.creed p.line{font-family:'Fraunces',Georgia,serif;font-style:italic;font-weight:500;font-size:clamp(28px,4vw,44px);line-height:1.16;color:var(--cream);margin:0}.creed .sub{color:rgba(247,240,226,.68);margin-top:20px;font-size:15px;letter-spacing:.02em}
+.cta-band{background:var(--ink);color:var(--cream);text-align:center}
+.cta-band .wrap{padding:80px 32px}.cta-band h2{color:var(--cream);font-size:clamp(24px,3vw,32px)}.cta-band p{color:rgba(247,240,226,.82);max-width:52ch;margin:16px auto 0}
+.cta-band .btn{margin-top:28px}
+footer{background:var(--navy2);color:rgba(247,240,226,.6);padding:60px 0 34px}
+footer .top{display:flex;justify-content:space-between;gap:40px;flex-wrap:wrap}
+footer .tag{font-family:'Fraunces',serif;font-style:italic;color:var(--ember);font-size:16px;margin-top:12px}
+.social{display:flex;gap:16px;margin-top:20px}.social a{color:rgba(247,240,226,.55);display:inline-flex;transition:color .2s}.social a:hover{color:var(--ember)}.social svg{width:20px;height:20px;display:block}
+footer .cols{display:flex;gap:60px;flex-wrap:wrap}
+footer h4{font-family:'Sora';font-weight:600;font-size:12px;letter-spacing:1.5px;text-transform:uppercase;color:var(--cream);margin-bottom:14px}
+footer a{display:block;font-size:14.5px;padding:5px 0;color:rgba(247,240,226,.6)}footer a:hover{color:var(--cream)}
+footer .base{border-top:1px solid rgba(247,240,226,.12);margin-top:44px;padding-top:24px;font-size:13px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px}
+.flow{display:flex;align-items:stretch;margin-top:44px;flex-wrap:wrap}.flow .fstep{flex:1;min-width:150px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:20px 16px;text-align:center;display:flex;align-items:center;justify-content:center;font-family:'Sora';font-weight:600;font-size:15px;color:var(--ink)}.flow .fstep.end{background:var(--ink);color:var(--cream);border-color:var(--ink)}.flow .farr{display:flex;align-items:center;color:var(--ember);font-size:20px;padding:0 8px;flex:none}@media(max-width:820px){.flow{flex-direction:column}.flow .farr{transform:rotate(90deg);padding:6px 0}}.plist{list-style:none;display:grid;grid-template-columns:1fr 1fr;gap:16px 44px;margin-top:34px}.plist li{display:flex;gap:12px;font-family:'Sora';font-weight:500;font-size:17px;color:var(--ink)}.plist .d{color:var(--ember);font-weight:800}@media(max-width:760px){.plist{grid-template-columns:1fr}}.btn.ghost{background:transparent;border:1.5px solid rgba(247,240,226,.5);color:var(--cream)}.btn.ghost:hover{background:transparent;border-color:var(--cream);transform:translateY(-2px)}.cta-band .btns{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;margin-top:28px}
+.js .fx{opacity:0;transform:translateY(20px);transition:opacity .7s cubic-bezier(.2,.6,.2,1),transform .7s cubic-bezier(.2,.6,.2,1)}.js .fx.in{opacity:1;transform:none}</style><style>
+.progress{position:fixed;top:0;left:0;width:100%;height:3px;z-index:200;background:transparent}
+.progress i{display:block;height:100%;width:0;background:var(--ember);transition:width .05s linear}
+.article{max-width:700px;margin:0 auto}
+.article p{font-size:18px;line-height:1.72;color:#33404b;max-width:none;margin-top:20px}
+.byline{color:var(--muted);font-size:13.5px;letter-spacing:.3px;margin:0}
+.crumbs{font-size:13px;color:var(--muted);padding:16px 0 0}.crumbs a{border-bottom:1px solid var(--line)}
+.pull{font-family:'Fraunces',serif;font-style:italic;font-size:clamp(21px,2.6vw,27px)!important;line-height:1.42;color:var(--ink)!important;border-left:3px solid var(--ember);padding:6px 0 6px 24px;margin:40px 0}
+sup.cite{line-height:0}
+sup.cite a{font-size:11px;font-weight:700;color:var(--ember);border:0;padding:0 1px;vertical-align:super}
+.chartcard{background:#fff;border:1px solid var(--line);border-radius:12px;padding:26px 28px 20px;margin:44px 0}
+.chartcard .ct{font-family:'Sora',sans-serif;font-weight:600;font-size:18px;color:var(--ink);margin:0}
+.chartcard .cs{font-family:'Inter',sans-serif;font-size:14px;color:var(--muted);margin:5px 0 12px;max-width:none}
+.chartcard svg{width:100%;height:auto;display:block}
+.chartcard .csrc{font-size:12.5px;color:var(--muted);margin:14px 0 0}
+.statcallout{margin:44px 0;padding:30px 34px;background:var(--ink);color:var(--cream);border-radius:12px}
+.statcallout .big{font-family:'Sora',sans-serif;font-weight:700;font-size:clamp(44px,8vw,68px);line-height:1;color:var(--ember)}
+.statcallout p{color:rgba(247,240,226,.86);font-size:16.5px;line-height:1.55;max-width:none;margin:12px 0 0}
+.statcallout p.src{color:rgba(247,240,226,.5);font-size:12.5px;margin-top:12px}
+.refs{margin-top:48px;padding-top:26px;border-top:1px solid var(--line)}
+.refs h4{font-family:'Sora',sans-serif;font-size:13px;letter-spacing:1px;text-transform:uppercase;color:var(--muted);margin-bottom:14px}
+.refs ol{margin:0;padding-left:22px}
+.refs li{font-size:13.5px;color:var(--muted);line-height:1.55;margin-top:10px}
+.refs li a{border-bottom:1px solid var(--ember);color:var(--ink)}
+</style><style>.artmeta{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:2px}.byline .sep{color:#C4B9A2;margin:0 9px;font-weight:400}hr.metarule{height:1px;background:var(--line);border:0;margin:14px 0 8px}.article p.opening{margin-top:26px}.article p.opening::first-letter{font-family:'Fraunces',Georgia,serif;font-weight:500;float:left;font-size:82px;line-height:.74;margin:8px 12px 0 0;color:var(--ink)}.article p.opening .sc{font-variant:small-caps;letter-spacing:.02em}.sharebtn{display:inline-flex;align-items:center;gap:8px;font-family:'Sora',sans-serif;font-weight:600;font-size:13px;color:var(--ink);border:1px solid var(--line);background:#fff;border-radius:30px;padding:8px 16px;cursor:pointer;transition:.2s;white-space:nowrap}.sharebtn:hover{border-color:var(--ember);color:var(--ember)}.sharebtn svg{width:15px;height:15px}</style><style>.article p a{border-bottom:1px solid var(--ember);color:var(--ink)}</style></head><body><div class="progress"><i id="pbar"></i></div><nav class="bar"><div class="wrap"><a href="index.html" aria-label="DNC home"><svg style="height:38px;width:auto;display:block" viewBox="40 54 300 104" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="lgC" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F6C24A"/><stop offset="1" stop-color="#EE6C3A"/></linearGradient></defs><path d="M58 104 A42 42 0 0 1 142 104 Z" fill="url(#lgC)"/><rect x="46" y="110" width="108" height="7" rx="3.5" fill="#0F2133"/><rect x="76" y="123" width="48" height="6" rx="3" fill="#EE6C3A"/><rect x="84" y="134" width="32" height="6" rx="3" fill="#EE6C3A"/><rect x="90" y="145" width="20" height="6" rx="3" fill="#EE6C3A"/><text x="185" y="125" font-family="Sora, Arial, sans-serif" font-weight="700" font-size="50" letter-spacing="3" fill="#0F2133">DNC</text></svg></a><button class="navbtn" aria-label="Menu" aria-expanded="false"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="7" x2="21" y2="7"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="17" x2="21" y2="17"/></svg></button><div class="nav-r"><a href="about.html">About</a><a href="what-we-do.html">What We Do</a><a href="approach.html">Approach</a><a href="panjiia.html">Panjiia</a><a href="impact.html">Impact</a><a href="insights.html" class="on">Insights</a><a href="partners.html">Partners</a><a class="contact" href="contact.html">Contact</a></div></div></nav><header class="phero"><div class="wrap"><p class="eyebrow">Insight &middot; Farmer groups</p><h1>Zambia has 139,000 registered cooperatives. About 10,000 file their returns.</h1><p>The fix is not fewer cooperatives. It is a record of what actually moves through each one, held for each member.</p></div></header><section><div class="wrap"><nav class="crumbs"><a href="index.html">Home</a> / <a href="insights.html">Insights</a> / Cooperative register</nav><article class="article"><div class="artmeta"><p class="byline">4 December 2026 <span class="sep">|</span> ANALYSIS <span class="sep">|</span> 7 min read</p><button class="sharebtn" type="button" aria-label="Share this article"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg><span class="lbl">Share</span></button></div><hr class="metarule">
+<p class="opening"><span class="sc">In short.</span> Zambia&#39;s cooperative register counts groups that have signed up. It was never built to show which of them trade, keep books and pay their members, and for twenty years the rules of Zambian agriculture have rewarded signing up. The result is a register in which the working cooperatives sit beside many thousands that exist mainly on paper, and from the outside the two are hard to tell apart. That is a problem for policy, for funders and above all for anyone trying to lend through a farmer group. The fix is not fewer cooperatives. It is a record of what actually moves through each one, held for each member.</p>
+<h2>Two numbers, six years apart</h2>
+<p>In 2019 the Department of Cooperative Societies counted 9,498 registered cooperatives in Zambia, with about 1.6 million members, most of them in agriculture.<sup class="cite"><a href="#r1">1</a></sup> In August 2025 the Ministry of Small and Medium Enterprise Development gave a new figure: roughly 139,000 registered cooperatives, of which about 10,000 had filed their annual returns.<sup class="cite"><a href="#r2">2</a></sup></p>
+<p>The two figures may not count the same thing. One may be the live register and the other every registration ever made, including groups long since dormant. Even read cautiously, the second number stands on its own. Around seven in every hundred registered cooperatives filed the one document the law asks of them each year.</p>
+<p>An annual return is a low bar. It shows a cooperative still has a committee, members and accounts tidy enough to report. A group that cannot clear it may be dormant, may have dissolved, or may never have operated at all.</p>
+<p>The ministry is acting on this. Statutory Instrument No. 25 of 2024 made annual returns a legal requirement under the Cooperatives Act and bars non-compliant cooperatives from ministry funding. The ministry has said it will follow up with defaulters and deregister persistent ones.<sup class="cite"><a href="#r2">2</a></sup> That is a sensible use of the one activity signal the state already collects.</p>
+<p>The more useful question is how a register comes to hold so many groups that do not report, because the answer says something about how support reaches farmers.</p>
+<h2>When a status opens a door</h2>
+<p>A simple rule of institutional design: when holding a status is the condition for receiving something, people acquire the status. The status then tells you who wanted the resource. It tells you much less about whether they are doing the thing the status was meant to describe.</p>
+<p>Zambian agriculture has applied this rule to cooperatives for a long time. The Farmer Input Support Programme, which began as the Fertilizer Support Programme in 2002, for years required beneficiaries to belong to a cooperative or another eligible farmer group, a rule IAPRI researchers set out in 2015.<sup class="cite"><a href="#r3">3</a></sup> The intention was sound. Groups are an efficient way to distribute inputs, and organised farmers can do things alone farmers cannot.</p>
+<p>Some groups formed for exactly that reason. The International Co-operative Alliance&#39;s legal framework review for Zambia observed that some cooperatives formed under FISP "do not have any obligation to the cooperative spirit other than accessing government resources", and that this undermines voluntary membership, collective ownership and joint benefit.<sup class="cite"><a href="#r4">4</a></sup></p>
+<p>This is not a criticism of the farmers who formed those groups. They read the rule correctly. A group formed to receive inputs has done its job once the inputs arrive. Nothing requires it to meet, trade or keep accounts until the next season&#39;s list is drawn up. Multiply that across thousands of camps and twenty seasons, and a register fills.</p>
+<p>The gate also had a cost at the bottom. Researchers at the Indaba Agricultural Policy Research Institute found that the poorest smallholders may not be able to afford to join a group or pay annual dues, and recommended removing the membership requirement as one way to reach them.<sup class="cite"><a href="#r3">3</a></sup> In 2010/11, the poorest 40 percent of smallholder households received 15 percent of FISP fertiliser, while the richest 20 percent received 42 percent.<sup class="cite"><a href="#r3">3</a></sup> For the poorest farmers, a rule meant to organise them could work as a toll.</p>
+<p>The input system itself is now changing. Under the old direct supply model, the government bought inputs in bulk and distributed them to selected farmers through cooperative societies. The electronic voucher, piloted in 17 districts in 2023/24 and extended to all 116 districts for 2025/26 with about one million farmers targeted, lets a farmer redeem support at a registered agro-dealer instead.<sup class="cite"><a href="#r5">5</a></sup> The cooperative is no longer the pipe the inputs flow through. Whether it remains the gate a farmer must pass to be listed is one of the more consequential details of the reform.</p>
+<h2>What working groups have in common</h2>
+<p>None of this means farmer groups do not work. The evidence says some of them work very well, and it is fairly consistent about which ones.</p>
+<p>Markelova, Meinzen-Dick, Hellin and Dohrn, introducing a special issue of Food Policy on collective action, set out the conditions that decide whether producer organisations help smallholders reach markets: who the members are, how the group is governed, what product it handles, what market it sells into, and the environment around it.<sup class="cite"><a href="#r6">6</a></sup> Registration is not on the list.</p>
+<p>In Kenya, Fischer and Qaim found that active members of banana marketing groups earned more than comparable non-members, and that the groups worked as channels for information and new techniques. Wealthier households were more likely to join, though the groups did include poorer farmers.<sup class="cite"><a href="#r7">7</a></sup> In Ethiopia, Bernard and Spielman, using nationally representative data on marketing cooperatives, found that poorer farmers tended not to participate and that members were often left out of decisions. They described a real tradeoff between a cooperative&#39;s marketing performance and how inclusive it is.<sup class="cite"><a href="#r8">8</a></sup></p>
+<p>A well-known commercial model runs the other way from a large registered cooperative. Babban Gona in Nigeria organises farmers into trust groups of three to five, each with a trained leader. Members are jointly responsible if one defaults, and the company and its partners report repayment of around 98 to 99 percent.<sup class="cite"><a href="#r9">9</a></sup> Those figures are self-reported rather than independently audited, but the design is the point: small groups, a defined obligation, and a record of what each member owes.</p>
+<p>Our reading of these studies is that the working groups share one feature. Something passes through them repeatedly, produce out and credit or payment back, and each member&#39;s share of that flow is recorded. The flow gives members a reason to stay. The record lets an outsider see that the group is real. A certificate provides neither.</p>
+<h2>Why a lender cannot use the register</h2>
+<p>Consider a bank or microfinance institution deciding whether to lend through a farmer group in Eastern Province.</p>
+<p>A cooperative certificate tells it the group was registered. With some 139,000 registrations on file, that carries little information. A filed annual return tells it more: the group keeps accounts. It still does not say whether the members delivered produce last season, who repaid an earlier loan, or which members are the reliable ones.</p>
+<p>That last point matters most. Group lending works where the lender, or the group, can see each member&#39;s obligation. Babban Gona&#39;s joint liability functions because every member&#39;s debt is known to the others. A group-level record that hides the individual is weaker than it looks, because the lender is back to guessing which members carry the group.</p>
+<p>This is the same gap DNC described at the level of the individual farmer in September: a registry can tell a lender who a farmer is, while the lender needs to know what she sold. At the level of the group, the register tells a lender that a cooperative exists. The lender needs to know what moved through it, and for whom.</p>
+<h2>The strongest objection</h2>
+<p>The fairest objection is that low filing does not prove most groups are inactive. Many genuine village cooperatives sit far from a district office, with a volunteer secretary, patchy connectivity and an online portal to deal with. Some real groups will fail at paperwork while trading perfectly well.</p>
+<p>That is likely true for a share of them, and it points to the same answer. If the formal return is the only evidence a group can offer, deregistration will remove some real cooperatives along with the paper ones. The stronger approach is to accept a second kind of evidence, a simple record of activity captured where the trade happens: deliveries received, payments made, credit extended and repaid, each tied to a named member. A group that trades leaves that trail whether or not its secretary has logged in to ZamPortal. A group that exists only to receive inputs does not.</p>
+<h2>What this means</h2>
+<p>For policymakers, the register will keep counting applications as long as registration is the gate. Making activity the gate, with returns as one form of evidence and a record of trade as another, would let the register describe what it was always meant to describe.</p>
+<p>For funders and development programmes, it means backing groups on flows they can verify, not on certificates, and asking for records held at member level so the poorest members are visible rather than averaged away.</p>
+<p>For lenders, it means underwriting members through groups, not groups in place of members.</p>
+<h2>DNC&#39;s perspective</h2>
+<p>DNC lends farmers around Petauke cash during the season, repaid in maize at harvest, and buys maize outright. Every loan and purchase is recorded against the individual farmer through its platform, Panjiia. The record sits with the farmer rather than with any group she belongs to, so it is the kind of member-level trail described above: what she delivered, what she borrowed, what she repaid. If farmer groups are to be judged by what moves through them, member by member, that is the record they need.</p>
+<p>That is a narrower ambition than reforming a national register. It is also the piece of the problem a trading business can actually solve.</p>
+<div class="refs"><h4>Sources</h4><ol>
+<li id="r1">International Co-operative Alliance, coops4dev, Zambia country profile and Key Figures Report, reference year 2019, citing the Department of Cooperative Societies (Registrar). <a href="https://coops4dev.coop/en/4devafrica/zambia" target="_blank" rel="noopener">coops4dev</a></li>
+<li id="r2">Zambia Monitor, "Govt losing K18 million annually, as 129,000 cooperatives fail to make annual returns", 31 August 2025, reporting a media briefing by the Ministry of Small and Medium Enterprise Development, including Statutory Instrument No. 25 of 2024. <a href="https://www.zambiamonitor.com/govt-losing-k18-million-annually-as-129000-cooperatives-fail-to-make-annual-returns-says-mubanga/" target="_blank" rel="noopener">Zambia Monitor</a></li>
+<li id="r3">Mason, N.M. and Tembo, S.T. (2015), "Is FISP Reducing Poverty among Smallholder Farm Households in Zambia?", IAPRI Policy Brief No. 71, and IAPRI Working Paper No. 92. <a href="https://ageconsearch.umn.edu/record/207020/files/ps_71.pdf" target="_blank" rel="noopener">IAPRI via AgEcon Search</a></li>
+<li id="r4">International Co-operative Alliance, coops4dev, Zambia Legal Framework Analysis (ICA-EU Partnership), summary on the Zambia country profile. <a href="https://coops4dev.coop/en/4devafrica/zambia" target="_blank" rel="noopener">coops4dev</a></li>
+<li id="r5">World Bank (2026), Farmer Input Support Programme e-voucher review, executive summary and background. <a href="https://thedocs.worldbank.org/en/doc/b3fe47a3438cca5688e8ec7e117a473b-0640012026/original/FISP-Full-Report.pdf" target="_blank" rel="noopener">World Bank</a></li>
+<li id="r6">Markelova, H., Meinzen-Dick, R., Hellin, J. and Dohrn, S. (2009), "Collective action for smallholder market access", Food Policy 34(1): 1 to 7. <a href="https://econpapers.repec.org/RePEc:eee:jfpoli:v:34:y:2009:i:1:p:1-7" target="_blank" rel="noopener">Record</a></li>
+<li id="r7">Fischer, E. and Qaim, M. (2012), "Linking Smallholders to Markets: Determinants and Impacts of Farmer Collective Action in Kenya", World Development 40(6): 1255 to 1268. <a href="https://econpapers.repec.org/RePEc:eee:wdevel:v:40:y:2012:i:6:p:1255-1268" target="_blank" rel="noopener">Record</a></li>
+<li id="r8">Bernard, T. and Spielman, D.J. (2009), "Reaching the rural poor through rural producer organizations? A study of agricultural marketing cooperatives in Ethiopia", Food Policy 34(1): 60 to 69. <a href="https://econpapers.repec.org/RePEc:eee:jfpoli:v:34:y:2009:i:1:p:60-69" target="_blank" rel="noopener">Record</a></li>
+<li id="r9">Babban Gona, as described by FMO and an IFAD private sector presentation (2025); repayment figures are company and partner reported. <a href="https://www.fmo.nl/babban-gona" target="_blank" rel="noopener">FMO</a>, <a href="https://webapps.ifad.org/members/briefingreps/Corporate-Induction-2025-02-11/docs/PSD-PPT.pdf" target="_blank" rel="noopener">IFAD</a></li>
+</ol></div>
+</article></div></section><footer><div class="wrap"><div class="top"><div><a href="index.html"><svg style="height:38px;width:auto;display:block" viewBox="40 54 300 104" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="lgR" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F6C24A"/><stop offset="1" stop-color="#EE6C3A"/></linearGradient></defs><path d="M58 104 A42 42 0 0 1 142 104 Z" fill="url(#lgR)"/><rect x="46" y="110" width="108" height="7" rx="3.5" fill="#F7F0E2"/><rect x="76" y="123" width="48" height="6" rx="3" fill="#EE6C3A"/><rect x="84" y="134" width="32" height="6" rx="3" fill="#EE6C3A"/><rect x="90" y="145" width="20" height="6" rx="3" fill="#EE6C3A"/><text x="185" y="125" font-family="Sora, Arial, sans-serif" font-weight="700" font-size="50" letter-spacing="3" fill="#F7F0E2">DNC</text></svg></a><p class="tag">Dare to Dream</p><div class="social"><a href="https://www.linkedin.com/company/dakantembecorporation/" target="_blank" rel="noopener" aria-label="LinkedIn"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M20.45 20.45h-3.56v-5.57c0-1.33-.02-3.04-1.85-3.04-1.85 0-2.14 1.45-2.14 2.94v5.67H9.35V9h3.41v1.56h.05c.48-.9 1.64-1.85 3.37-1.85 3.6 0 4.27 2.37 4.27 5.46v6.28zM5.34 7.43a2.06 2.06 0 110-4.13 2.06 2.06 0 010 4.13zM7.12 20.45H3.56V9h3.56v11.45zM22.22 0H1.77C.79 0 0 .77 0 1.73v20.54C0 23.23.79 24 1.77 24h20.45c.98 0 1.78-.77 1.78-1.73V1.73C24 .77 23.2 0 22.22 0z"/></svg></a></div></div><div class="cols"><div><h4>Organisation</h4><a href="about.html">About</a><a href="approach.html">Our Approach</a><a href="panjiia.html">Panjiia</a><a href="impact.html">Impact</a></div><div><h4>Insights</h4><a href="insights.html">Insights</a><a href="insights.html">Reports</a><a href="insights.html">News</a></div><div><h4>Involvement</h4><a href="partners.html">Partners</a><a href="careers.html">Careers</a><a href="contact.html">Contact</a><a href="faq.html">FAQ</a><a href="smallholder-farmer-finance-zambia.html">Farmer Finance</a><a href="maize-buyers-zambia.html">Maize Buying</a><a href="farmer-data-zambia.html">Farmer Data</a><a href="fund-rural-prosperity-zambia.html">Fund Rural Prosperity</a></div></div></div><div class="base"><span>&copy; 2026 Daka Ntembe Corporation. DNC is a trading name of Daka Ntembe Corporation Limited.</span><span>Eastern Province, Zambia</span></div></div></footer><script>(function(){document.body.classList.add("js");var e=document.querySelectorAll("section > .wrap, .phero > .wrap");e.forEach(function(x){x.classList.add("fx")});if("IntersectionObserver" in window){var o=new IntersectionObserver(function(en){en.forEach(function(x){if(x.isIntersecting){x.target.classList.add("in");o.unobserve(x.target)}})},{threshold:.1,rootMargin:"0px 0px -6% 0px"});e.forEach(function(x){o.observe(x)})}else{e.forEach(function(x){x.classList.add("in")})}})();</script><script>(function(){var b=document.querySelector("nav.bar"),t=b&&b.querySelector(".navbtn");if(!b||!t)return;function c(){b.classList.remove("open");t.setAttribute("aria-expanded","false");}t.addEventListener("click",function(e){e.stopPropagation();var o=b.classList.toggle("open");t.setAttribute("aria-expanded",o?"true":"false");});document.addEventListener("click",function(e){if(b.classList.contains("open")&&!b.contains(e.target))c();});b.querySelectorAll(".nav-r a").forEach(function(a){a.addEventListener("click",c);});document.addEventListener("keydown",function(e){if(e.key==="Escape")c();});})();</script><script>(function(){var b=document.getElementById("pbar");if(!b)return;function u(){var h=document.documentElement,s=h.scrollTop||document.body.scrollTop,m=h.scrollHeight-h.clientHeight;b.style.width=(m>0?(s/m*100):0)+"%";}window.addEventListener("scroll",u,{passive:true});window.addEventListener("resize",u);u();})();</script><script>(function(){var b=document.querySelector(".sharebtn");if(!b)return;b.addEventListener("click",function(){var d={title:document.title,url:location.href};if(navigator.share){navigator.share(d).catch(function(){});}else if(navigator.clipboard){navigator.clipboard.writeText(location.href);var t=b.querySelector(".lbl");if(t){var o=t.textContent;t.textContent="Link copied";setTimeout(function(){t.textContent=o;},1600);}}});})();</script></body></html>
