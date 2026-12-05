@@ -1,263 +1,479 @@
-#!/usr/bin/env node
-/*
- * DNC hard rule, Editorial Design Standard 2026-08-29:
- * every surface where a piece is seen BEFORE it is read must be a real
- * documentary photograph. That means the Insights listing card and the
- * Open Graph share image. Typographic-only or stat-only preview images, and
- * generated SVG thumbnails, are retired.
- *
- * THIS SCRIPT REPAIRS, IT DOES NOT MERELY REFUSE. Changed 21 November 2026.
- *
- * It used to fail the Netlify build on any breach. That turned out to be a bad
- * control. On 13 November one Insight shipped with a generated SVG card and no
- * share photograph. The build stopped, and because a stopped build deploys
- * nothing, the ENTIRE SITE froze: every later piece was held back by one bad
- * thumbnail, and dakantembe.com served October content for a month while the
- * repository already held November's. One piece failing must never take the
- * whole site down with it.
- *
- * The order is now repair, then refuse. If a card or a share image breaches the
- * rule, this looks for a real photograph that already belongs to that piece,
- * rewrites the markup to use it, and lets the build continue, reporting loudly
- * what it repaired so the source can be corrected properly. It stops the build
- * only when a piece has no photograph anywhere to repair with, which is the one
- * case where continuing would put a rule breach in front of a reader.
- *
- * Repairs are written into the publish directory, so the deploy is correct even
- * though the repository still holds the unrepaired source.
- *
- * Retrofit allowlist: pieces published before the rule. Remove a slug from this
- * list once its card is rebuilt on a photograph. Do not add new slugs.
- */
-const fs = require('fs');
-const path = require('path');
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Insights | Daka Ntembe Corporation (DNC)</title>
+<meta name="description" content="Research and analysis on smallholder finance, procurement and rural credit in Zambia, published whether or not it flatters us.">
+<link rel="canonical" href="https://www.dakantembe.com/insights.html">
+<meta name="robots" content="index,follow,max-image-preview:large">
+<meta name="theme-color" content="#0F2133">
+<meta property="og:type" content="website"><meta property="og:site_name" content="Daka Ntembe Corporation">
+<meta property="og:title" content="Insights | Daka Ntembe Corporation (DNC)"><meta property="og:description" content="Research and analysis on smallholder finance, procurement and rural credit in Zambia, published whether or not it flatters us.">
+<meta property="og:url" content="https://www.dakantembe.com/insights.html">
+<meta property="og:image" content="https://www.dakantembe.com/og-image.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:type" content="image/png">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="Insights | Daka Ntembe Corporation (DNC)"><meta name="twitter:description" content="Research and analysis on smallholder finance, procurement and rural credit in Zambia, published whether or not it flatters us."><meta name="twitter:image" content="https://www.dakantembe.com/og-image.png">
+<link rel="icon" href="/favicon.ico" sizes="32x32"><link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png"><link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png"><link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"><link rel="manifest" href="/site.webmanifest">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700&family=Inter:wght@400;450;500;600;700&family=Fraunces:ital,opsz,wght@0,9..144,300..600;1,9..144,300..600&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebPage","url":"https://www.dakantembe.com/insights.html","name":"Insights | Daka Ntembe Corporation (DNC)","description":"Research and analysis on smallholder finance, procurement and rural credit in Zambia, published whether or not it flatters us.","inLanguage":"en","isPartOf":{"@id":"https://www.dakantembe.com/#site"},"about":{"@id":"https://www.dakantembe.com/#org"},"publisher":{"@id":"https://www.dakantembe.com/#org"}}</script>
+<style>
+:root{
+  --ink:#0F2133; --inkDeep:#0A1826; --card:#17324C; --ember:#EE6C3A; --emberTx:#C9552A;
+  --cream:#F7F0E2; --paper:#FBF7EF; --sand:#F2EADA;
+  --line:#E4DBC9; --lineD:#223A52; --mute:#5E5952; --muteD:#8A9AAC;
+  --maize:#F4B53F; --gold:#D8A53A; --sun:#F6C24A;
+  --pine:#0C2420; --pineTx:#CBD9D2;
+  --serif:'Fraunces',Georgia,'Times New Roman',serif;
+  --sans:'Sora',Arial,sans-serif;
+  --body:'Inter',Arial,sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth}
+body{font-family:var(--body);background:var(--paper);color:var(--ink);-webkit-font-smoothing:antialiased;line-height:1.68;font-size:16.5px;overflow-x:hidden}
+a{color:inherit;text-decoration:none}
+img{display:block;max-width:100%}
+.w{max-width:1280px;margin:0 auto;padding-left:max(28px,env(safe-area-inset-left,0px));padding-right:max(28px,env(safe-area-inset-right,0px))}
+.lab{font-family:var(--body);font-weight:700;font-size:10px;letter-spacing:2.6px;text-transform:uppercase;color:var(--emberTx)}
+.lab.d{color:var(--maize)}
+.lab.q{color:var(--mute)}
+h1,h2,h3{font-weight:600;letter-spacing:-.3px;line-height:1.14;text-wrap:balance}
+.ed{font-family:var(--serif);font-weight:400;letter-spacing:-.6px;line-height:1.2}
+.st{font-family:var(--sans)}
+.cap{font-family:var(--body);font-size:11px;letter-spacing:1.6px;text-transform:uppercase;color:var(--mute);margin-top:12px}
+.cap.d{color:var(--muteD)}
+p.bd{font-size:16.5px;color:var(--mute);line-height:1.68}
+p.bd.d{color:rgba(247,240,226,.68)}
+.btn{display:inline-block;background:var(--ember);color:#fff;font-family:var(--sans);font-weight:600;font-size:14.5px;padding:15px 30px;border-radius:2px;transition:filter .2s,transform .2s}
+.btn:hover{filter:brightness(.93);transform:translateY(-2px)}
+.btn.o{background:transparent;border:1.5px solid rgba(247,240,226,.4);color:var(--cream)}
+.btn.o:hover{border-color:var(--cream);filter:none}
+.btn.k{background:transparent;border:1.5px solid rgba(15,33,51,.28);color:var(--ink)}
+.btn.k:hover{border-color:var(--ink);filter:none}
+.go{display:inline-block;font-family:var(--sans);font-weight:600;font-size:14px;color:var(--emberTx)}
+.go::after{content:" \2192";transition:margin .2s}
+.go:hover::after{margin-left:5px}
+.go.d{color:var(--maize)}
+a:focus-visible{outline:3px solid var(--ember);outline-offset:4px}
+.rv{opacity:0;transform:translateY(16px);transition:opacity .7s ease,transform .7s cubic-bezier(.2,.7,.2,1)}
+.rv.in{opacity:1;transform:none}
+@media(prefers-reduced-motion:reduce){.rv{opacity:1;transform:none;transition:none}*{transition:none!important}}
 
-const ROOT = path.join(__dirname, '..');
-const LEGACY_CARD = new Set([
-  'insight-food-loss-index.html',   // generated SVG thumbnail, predates the rule
-]);
-const LEGACY_OG = new Set([
-  'insight-smallholders-invisible.html', // generic og-image.png, predates the rule
-  'insight-food-loss-index.html',        // generic og-image.png, predates the rule
-]);
+/* nav */
+nav{position:sticky;top:env(safe-area-inset-top,0px);z-index:70;background:rgba(10,24,38,.9);backdrop-filter:blur(14px);border-bottom:1px solid rgba(247,240,226,.1)}
+nav .w{display:flex;align-items:center;justify-content:space-between;height:72px}
+nav a{color:var(--cream)}
+.nr{display:flex;align-items:center;gap:28px}
+.nr a{font-size:14px;font-weight:450;opacity:.72}.nr a:hover{opacity:1}
+.nr a.c{opacity:1;background:var(--ember);color:#fff;padding:9px 18px;border-radius:2px;font-family:var(--sans);font-weight:600;font-size:13px}
+.nb{display:none;background:none;border:0;cursor:pointer;color:var(--cream);padding:6px;margin:-6px;line-height:0}
+@media(max-width:1000px){.nb{display:block}.nr{position:absolute;top:72px;left:0;right:0;flex-direction:column;align-items:stretch;gap:0;background:var(--inkDeep);border-bottom:1px solid rgba(247,240,226,.14);padding:4px 0;display:none}nav.open .nr{display:flex}.nr a{padding:14px 28px;font-size:16px;opacity:.9;border-bottom:1px solid rgba(247,240,226,.1)}.nr a.c{background:none;color:var(--maize)}}
 
-// real pixel dimensions of a JPEG, read from its SOF marker, no dependencies
-function jpegSize(file) {
-  const b = fs.readFileSync(file);
-  if (b[0] !== 0xFF || b[1] !== 0xD8) return null;
-  let i = 2;
-  while (i < b.length - 9) {
-    if (b[i] !== 0xFF) { i++; continue; }
-    const m = b[i + 1];
-    if (m >= 0xC0 && m <= 0xCF && m !== 0xC4 && m !== 0xC8 && m !== 0xCC)
-      return { height: b.readUInt16BE(i + 5), width: b.readUInt16BE(i + 7) };
-    i += 2 + b.readUInt16BE(i + 2);
+/* 1. HERO, one full-bleed frame */
+.hero{position:relative;background:var(--ink);color:var(--cream);min-height:640px;display:flex;align-items:flex-end;overflow:hidden}
+.hero img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:74% 44%}
+.hero::after{content:"";position:absolute;inset:0;background:linear-gradient(100deg,rgba(10,24,38,.97) 0%,rgba(10,24,38,.93) 30%,rgba(10,24,38,.62) 50%,rgba(10,24,38,.16) 76%,rgba(10,24,38,.05) 100%)}
+.hero .w{position:relative;z-index:2;padding-block:92px 72px}
+.lock{display:flex;align-items:center;gap:16px;margin-bottom:40px}
+.lock svg{height:46px;width:auto;flex:none}
+.lock .t{border-left:1px solid rgba(247,240,226,.28);padding-left:16px}
+.lock .t b{display:block;font-family:var(--sans);font-weight:700;font-size:22px;letter-spacing:3.4px;color:var(--cream);line-height:1}
+.lock .t span{display:block;font-family:var(--serif);font-style:italic;font-size:14px;color:var(--maize);margin-top:6px}
+.hero h1{font-family:var(--serif);font-weight:400;font-size:clamp(32px,4.4vw,56px);color:var(--cream);max-width:21ch;line-height:1.08;letter-spacing:-1px;text-wrap:balance}
+.hero h1 em{font-style:normal;color:var(--ember)}
+.hero p{font-size:18px;color:rgba(247,240,226,.84);max-width:41ch;margin-top:24px}
+.hero .acts{margin-top:34px;display:flex;gap:14px;flex-wrap:wrap}
+.hero .hcap{position:absolute;right:max(28px,env(safe-area-inset-right,0px));bottom:22px;z-index:2;font-size:10px;letter-spacing:1.8px;text-transform:uppercase;color:rgba(247,240,226,.45)}
+
+/* 2. THE CHAIN, a row of four small portraits */
+.chain{background:var(--paper);padding-block:92px}
+.chain .top{display:flex;justify-content:space-between;align-items:flex-end;gap:32px;flex-wrap:wrap}
+.chain h2{font-family:var(--serif);font-weight:400;font-size:clamp(25px,3vw,36px);max-width:20ch;margin-top:16px}
+.four{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:26px;margin-top:38px}
+.four figure{margin:0;min-width:0}
+.four img{width:100%;aspect-ratio:4/5;object-fit:cover}
+.four .n{font-family:var(--sans);font-weight:600;font-size:11px;letter-spacing:2.4px;color:var(--emberTx);margin-top:20px}
+.four h3{font-family:var(--sans);font-size:18px;margin-top:9px}
+.four p{font-size:14.5px;color:var(--mute);margin-top:8px;line-height:1.55}
+
+/* 3. THE STATEMENT + three tall pillars */
+.pillars{background:var(--ink);color:var(--cream);padding-block:128px}
+.pillars .claim{font-family:var(--serif);font-weight:400;font-size:clamp(27px,3.6vw,46px);color:var(--cream);max-width:21ch;line-height:1.2;margin-top:18px;letter-spacing:-.8px}
+.pillars .claim em{font-style:normal;color:var(--ember)}
+.pillars .sub{font-size:17.5px;color:rgba(247,240,226,.64);max-width:58ch;margin-top:26px}
+.three{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:26px;margin-top:76px}
+@media(max-width:1040px){.three{grid-template-columns:repeat(2,minmax(0,1fr));gap:38px}}
+.three figure{margin:0;min-width:0}
+.three img{width:100%;aspect-ratio:3/4;object-fit:cover}
+.three .n{font-family:var(--sans);font-weight:600;font-size:11px;letter-spacing:2.4px;color:var(--maize);margin-top:26px}
+.three h3{font-family:var(--sans);font-size:21px;color:var(--cream);margin-top:11px}
+.three p{font-size:15.5px;color:rgba(247,240,226,.68);margin-top:12px;line-height:1.6}
+.three .state{display:inline-block;font-family:var(--body);font-weight:700;font-size:10px;letter-spacing:2.2px;text-transform:uppercase;margin-top:18px;color:var(--maize)}
+.three .state.off{color:rgba(247,240,226,.4)}
+
+/* 4. WHY IT MATTERS, a letterbox band then three columns */
+.matters{background:var(--sand);padding-block:104px}
+.matters h2{font-family:var(--serif);font-weight:400;font-size:clamp(25px,3.2vw,40px);max-width:22ch;margin-top:16px}
+.bandimg{margin-top:52px}
+.bandimg img{width:100%;aspect-ratio:32/9;object-fit:cover}
+.cols3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:52px;margin-top:56px;padding-top:44px;border-top:1px solid var(--line)}
+.cols3>div{min-width:0}
+.cols3 ul{list-style:none;margin-top:18px}
+.cols3 li{font-size:16px;color:var(--mute);padding:11px 0;border-bottom:1px solid var(--line)}
+.cols3 li:first-child{border-top:1px solid var(--line)}
+
+/* 5. PANJIIA, product showcase on its own ground */
+.product{background:var(--pine);color:var(--pineTx);padding-block:130px;text-align:center;position:relative;overflow:hidden}
+.product::before{content:"";position:absolute;left:50%;top:-220px;width:1000px;height:1000px;transform:translateX(-50%);border-radius:50%;background:radial-gradient(circle,rgba(255,90,44,.15),rgba(255,90,44,0) 62%);pointer-events:none}
+.product .in{position:relative;max-width:1240px;margin:0 auto;padding-inline:max(28px,env(safe-area-inset-left,0px))}
+.product .lab{color:#FF5A2C}
+.product h2{font-family:var(--serif);font-weight:400;font-size:clamp(30px,4.2vw,52px);color:#fff;max-width:18ch;margin:26px auto 0;line-height:1.1;letter-spacing:-1px}
+.product p.l{font-size:18px;color:rgba(203,217,210,.76);max-width:52ch;margin:24px auto 0}
+.pscreens{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:30px;margin-top:66px;text-align:left}
+.pscreens figure{margin:0;min-width:0}
+.pscreens img{width:100%;border-radius:14px;box-shadow:0 26px 60px rgba(0,0,0,.42)}
+.pscreens figcaption{font-size:13.5px;color:rgba(203,217,210,.66);margin-top:22px;line-height:1.6}
+.pscreens figcaption b{display:block;font-family:var(--sans);font-weight:600;font-size:15.5px;color:#fff;margin-bottom:8px}
+.trio{display:none}
+.trio div{max-width:220px}
+.trio b{display:block;font-family:var(--sans);font-weight:600;font-size:15px;color:#fff}
+.trio span{display:block;font-size:13.5px;color:rgba(203,217,210,.6);margin-top:7px;line-height:1.5}
+.disc{font-size:12px;line-height:1.6;color:rgba(203,217,210,.46);max-width:76ch;margin:52px auto 0}
+
+/* 6. WHERE WE WORK, asymmetric */
+.where{background:var(--cream);padding-block:104px}
+.where h2{font-family:var(--serif);font-weight:400;font-size:clamp(25px,3.2vw,40px);max-width:20ch;margin-top:16px}
+.asym{display:grid;grid-template-columns:1.32fr .68fr;gap:26px;margin-top:54px;align-items:start}
+.asym>div{min-width:0}
+.asym .big img{width:100%;aspect-ratio:4/3;object-fit:cover}
+.asym .side{display:grid;gap:26px}
+.asym .side img{width:100%;aspect-ratio:16/9;object-fit:cover}
+.asym h3{font-family:var(--sans);font-size:18px;margin-top:18px}
+.asym p{font-size:14.5px;color:var(--mute);margin-top:7px;line-height:1.55}
+.asym .st8{display:inline-block;font-family:var(--body);font-weight:700;font-size:10px;letter-spacing:2.2px;text-transform:uppercase;color:var(--emberTx);margin-top:10px}
+
+/* 7. ONE SYSTEM, no images */
+.system{background:var(--paper);padding-block:116px}
+.system h2{font-family:var(--serif);font-weight:400;font-size:clamp(25px,3.2vw,40px);max-width:20ch;margin-top:16px}
+.caps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;margin-top:56px;background:var(--line);border:1px solid var(--line)}
+.caps>div{background:var(--paper);padding:34px 32px;min-width:0}
+.caps .n{font-family:var(--sans);font-weight:600;font-size:11px;letter-spacing:2.4px;color:var(--emberTx)}
+.caps h3{font-family:var(--sans);font-size:20px;margin-top:12px}
+.caps p{font-size:15px;color:var(--mute);margin-top:10px;line-height:1.6}
+.enabled{display:grid;grid-template-columns:200px 1fr;gap:48px;margin-top:62px;padding-top:40px;border-top:1px solid var(--line)}
+.enabled>div{min-width:0}
+.en3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:40px}
+.en3 b{font-family:var(--sans);font-weight:600;font-size:16px;display:block}
+.en3 p{font-size:14.5px;color:var(--mute);margin-top:8px;line-height:1.58}
+
+/* 8. RESEARCH, no images, dark */
+.research{background:var(--inkDeep);color:var(--cream);padding-block:96px}
+.research .top{display:flex;justify-content:space-between;align-items:flex-end;gap:30px;flex-wrap:wrap}
+.research h2{font-family:var(--serif);font-weight:400;font-size:clamp(23px,2.8vw,34px);color:var(--cream);max-width:22ch;margin-top:14px}
+.src{margin-top:34px;font-size:12.5px;color:var(--mute);max-width:78ch;line-height:1.6}
+.arts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px;margin-top:46px}
+.art{display:block;min-width:0;text-decoration:none}
+.art .th{display:block;aspect-ratio:16/9;overflow:hidden;border-radius:4px;background:rgba(247,240,226,.07);margin-bottom:18px}
+.art .th img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .6s cubic-bezier(.2,.6,.2,1)}
+.art:hover .th img{transform:scale(1.05)}
+.art:hover{background:rgba(247,240,226,.04)}
+.art .k{display:block;font-family:var(--body);font-weight:700;font-size:10px;letter-spacing:2.2px;text-transform:uppercase;color:var(--maize)}
+.art h3{font-family:var(--sans);font-size:18px;color:var(--cream);line-height:1.35;margin-top:10px;transition:color .2s}
+.art:hover h3{color:var(--maize)}
+.art .r{display:inline-block;margin-top:14px;font-family:var(--body);font-weight:700;font-size:10px;letter-spacing:2px;text-transform:uppercase;color:var(--ember);border-bottom:1px solid rgba(238,108,58,.5);padding-bottom:2px}
+
+/* 9. PEOPLE, three different ratios */
+.people{background:var(--paper);padding-block:104px}
+.people h2{font-family:var(--serif);font-weight:400;font-size:clamp(25px,3.2vw,40px);max-width:19ch;margin-top:16px}
+.pg{display:grid;grid-template-columns:.9fr .62fr .62fr;gap:26px;margin-top:54px;align-items:end}
+.pg figure{margin:0;min-width:0}
+.pg img{width:100%;object-fit:cover}
+.pg .a img{aspect-ratio:3/4}
+.pg .b img{aspect-ratio:1/1}
+.pg .c img{aspect-ratio:4/3}
+.pg .k{font-family:var(--body);font-weight:700;font-size:10px;letter-spacing:2.2px;text-transform:uppercase;color:var(--emberTx);margin-top:18px}
+.pg p{font-size:15px;color:var(--mute);margin-top:8px;line-height:1.55}
+
+/* 10. WHAT WE OWE, no images */
+.owe{background:var(--sand);padding-block:92px}
+.owe .claim{font-family:var(--serif);font-weight:400;font-size:clamp(24px,3vw,38px);max-width:22ch;margin-top:16px;line-height:1.22}
+.owe .g{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:44px;margin-top:46px;padding-top:36px;border-top:1px solid var(--line)}
+.owe .g>div{min-width:0}
+.owe .g p{font-size:15px;color:var(--mute);margin-top:12px;line-height:1.58}
+
+/* 11. CLOSE, tight frame */
+.close{position:relative;min-height:300px;display:flex;align-items:center;background:var(--ink);overflow:hidden}
+.close img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 58%}
+.close::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(10,24,38,.96) 0%,rgba(10,24,38,.82) 44%,rgba(10,24,38,.3) 100%)}
+.close .w{position:relative;z-index:2;padding-block:74px}
+.close h2{font-family:var(--serif);font-weight:400;font-size:clamp(24px,3.1vw,38px);color:var(--cream);max-width:20ch}
+.close p{color:rgba(247,240,226,.75);max-width:52ch;margin-top:16px;font-size:16.5px}
+.close .acts{margin-top:28px;display:flex;gap:14px;flex-wrap:wrap}
+
+footer{background:var(--inkDeep);color:rgba(247,240,226,.55);padding-block:58px 30px}
+footer .t{display:flex;justify-content:space-between;gap:44px;flex-wrap:wrap}
+footer .cols{display:flex;gap:58px;flex-wrap:wrap}
+footer h4{font-family:var(--body);font-weight:700;font-size:10px;letter-spacing:2.2px;text-transform:uppercase;color:rgba(247,240,226,.75);margin-bottom:13px}
+footer a{display:block;font-size:14px;padding:4px 0;color:rgba(247,240,226,.55)}
+footer a:hover{color:var(--cream)}
+footer .base{border-top:1px solid var(--lineD);margin-top:44px;padding-top:22px;font-size:12.5px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px}
+
+@media(max-width:1060px){
+  .pscreens{grid-template-columns:repeat(2,minmax(0,1fr));gap:34px}
+  .four{grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}
+  .three{grid-template-columns:1fr;gap:46px}
+  .three img{aspect-ratio:16/10}
+  .cols3,.caps,.en3,.owe .g{grid-template-columns:1fr;gap:30px}
+  .caps{background:none;border:0}
+  .caps>div{border:1px solid var(--line)}
+  .asym{grid-template-columns:1fr}
+  .enabled{grid-template-columns:1fr;gap:26px}
+  .pg{grid-template-columns:1fr;gap:34px}
+  .arts{grid-template-columns:1fr;gap:34px}
   }
-  return null;
+@media(max-width:820px){
+  .pscreens{grid-template-columns:1fr;gap:40px}
+  .w{padding-left:max(18px,env(safe-area-inset-left,0px));padding-right:max(18px,env(safe-area-inset-right,0px))}
+  .chain,.matters,.where,.people,.owe{padding-block:72px}
+  .pillars,.system{padding-block:80px}
+  .product{padding-block:86px}
+  .research{padding-block:70px}
+  .hero .w{padding-block:64px 56px}
+  .bandimg img{aspect-ratio:16/9}
+  .trio{gap:28px}
+  /* the wide hero scrim runs left to right, which on a phone leaves the right
+     half of the text sitting on open photograph. Lift it from the bottom instead. */
+  .hero::after{background:linear-gradient(to top,rgba(10,24,38,.97) 0%,rgba(10,24,38,.95) 46%,rgba(10,24,38,.87) 70%,rgba(10,24,38,.56) 88%,rgba(10,24,38,.30) 100%)}
+  .hero img{object-position:62% 38%}
+  .hero p{max-width:none}
+}
+</style><style>
+/* ---- inner page component kit: the homepage language, extended ----
+   Every inner page opens with the same hero construction as the homepage,
+   and every page below carries at least one diagram and one image. */
+.sec{padding-block:104px}
+.sec.sand{background:var(--sand)}
+.sec.cream{background:var(--paper)}
+.sec.ink{background:var(--ink);color:var(--cream)}
+.sec.deep{background:var(--inkDeep);color:var(--cream)}
+.sec.pine{background:var(--pine);color:var(--pineTx)}
+.sec.ink .lab,.sec.deep .lab,.sec.pine .lab{color:var(--maize)}
+.sec.ink h2,.sec.deep h2,.sec.pine h2{color:var(--cream)}
+.sec h2.ed{font-size:clamp(26px,3.3vw,42px);max-width:20ch;margin-top:16px}
+.sec h2.ed.wide{max-width:26ch}
+.lede{font-size:18.5px;color:var(--mute);max-width:62ch;margin-top:22px;line-height:1.68}
+.sec.ink .lede,.sec.deep .lede{color:rgba(247,240,226,.76)}
+.sec.pine .lede{color:var(--pineTx)}
+
+/* diagram block, the thing that carries a mechanism */
+.dia{margin:52px auto 0;max-width:1020px}
+.dia svg{width:100%;height:auto;display:block}
+.dia.narrow{max-width:860px}
+.d-narrow{display:none}
+.diacap{margin:18px auto 0;max-width:72ch;text-align:center;font-size:14px;color:var(--mute);line-height:1.6}
+.sec.ink .diacap,.sec.deep .diacap{color:rgba(247,240,226,.6)}
+
+/* numbered or named stage cards */
+.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:26px;margin-top:52px}
+.cards.c2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.cards.c4{grid-template-columns:repeat(4,minmax(0,1fr));gap:22px}
+.cards>div,.cards>a{min-width:0;display:block;text-decoration:none;color:inherit}
+.cards img{width:100%;aspect-ratio:3/2;object-fit:cover;display:block;margin-bottom:20px;border-radius:3px}
+.cards .n{font-family:var(--body);font-weight:700;font-size:10px;letter-spacing:2.4px;text-transform:uppercase;color:var(--emberTx)}
+.sec.ink .cards .n,.sec.deep .cards .n,.sec.pine .cards .n{color:var(--maize)}
+.cards h3{font-family:var(--sans);font-weight:600;font-size:20px;margin-top:11px;line-height:1.3}
+.cards p{font-size:15px;color:var(--mute);margin-top:11px;line-height:1.62}
+.sec.ink .cards p,.sec.deep .cards p{color:rgba(247,240,226,.68)}
+.sec.pine .cards p{color:var(--pineTx)}
+
+/* two column text and picture */
+.split{display:grid;grid-template-columns:1.04fr .96fr;gap:60px;align-items:center;margin-top:16px}
+.split.rev>.pic{order:-1}
+.split>div{min-width:0}
+.split .pic img{width:100%;aspect-ratio:4/3;object-fit:cover;display:block;border-radius:3px}
+.split .pic.tall img{aspect-ratio:4/5}
+.split .pic.full img{aspect-ratio:3/2;object-fit:contain;background:transparent}
+
+/* full bleed photograph break */
+.bleed{position:relative;height:clamp(300px,40vw,460px);overflow:hidden}
+.bleed img{width:100%;height:100%;object-fit:cover;display:block}
+.bleed:after{content:"";position:absolute;inset:0;background:linear-gradient(to top,rgba(15,33,51,.3),rgba(15,33,51,0) 48%)}
+
+/* the creed, one line of Fraunces on deep ink */
+.creed{background:var(--inkDeep);padding-block:108px;text-align:center}
+.creed p{font-family:var(--serif);font-style:italic;font-weight:400;color:var(--cream);font-size:clamp(27px,3.9vw,46px);line-height:1.16;max-width:20ch;margin:0 auto}
+.creed span{display:block;margin-top:24px;font-family:var(--body);font-style:normal;font-size:15px;color:rgba(247,240,226,.6);letter-spacing:.2px}
+
+/* a line he said, attributed */
+.quote{max-width:980px;margin:56px auto 0;border-left:3px solid var(--ember);padding:4px 0 4px 30px}
+.quote p{font-family:var(--serif);font-style:italic;font-size:clamp(20px,2.5vw,27px);line-height:1.44;color:var(--ink)}
+.sec.ink .quote p,.sec.deep .quote p,.sec.pine .quote p{color:var(--cream)}
+.quote cite{display:block;margin-top:16px;font-family:var(--body);font-style:normal;font-weight:700;font-size:10px;letter-spacing:2.2px;text-transform:uppercase;color:var(--mute)}
+.sec.ink .quote cite,.sec.deep .quote cite,.sec.pine .quote cite{color:rgba(247,240,226,.5)}
+
+/* rule separated label and sentence rows */
+.kv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0;margin-top:48px;border-top:1px solid var(--line)}
+.sec.ink .kv,.sec.deep .kv{border-color:var(--lineD)}
+.kv>div{padding:26px 0;border-bottom:1px solid var(--line);min-width:0}
+.sec.ink .kv>div,.sec.deep .kv>div{border-color:var(--lineD)}
+.kv>div:nth-child(even){border-left:1px solid var(--line);padding-left:38px}
+.sec.ink .kv>div:nth-child(even),.sec.deep .kv>div:nth-child(even){border-color:var(--lineD)}
+.kv b{display:block;font-family:var(--sans);font-weight:600;font-size:16.5px;color:var(--ink)}
+.sec.ink .kv b,.sec.deep .kv b{color:var(--cream)}
+.kv p{font-size:15px;color:var(--mute);margin-top:7px;line-height:1.58}
+.sec.ink .kv p,.sec.deep .kv p{color:rgba(247,240,226,.66)}
+
+/* stage markers, used instead of prose caveats */
+.st8{display:inline-block;font-family:var(--body);font-weight:700;font-size:10px;letter-spacing:2.2px;text-transform:uppercase;color:var(--emberTx);margin-top:14px}
+.sec.ink .st8,.sec.deep .st8,.sec.pine .st8{color:var(--maize)}
+.st8.q{color:var(--mute)}
+.sec.ink .st8.q,.sec.deep .st8.q{color:rgba(247,240,226,.42)}
+
+/* pill row */
+.chips{display:flex;flex-wrap:wrap;gap:10px;margin-top:40px}
+.chips span{font-family:var(--body);font-weight:600;font-size:12.5px;border:1px solid var(--line);border-radius:30px;padding:9px 17px;background:#fff;color:var(--ink)}
+.sec.ink .chips span,.sec.deep .chips span{background:transparent;border-color:var(--lineD);color:rgba(247,240,226,.84)}
+
+/* a plain list of commitments */
+.plist{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 46px;margin-top:44px}
+.plist li{list-style:none;font-family:var(--sans);font-weight:500;font-size:17px;line-height:1.5}
+.plist li:before{content:"\25AA";color:var(--ember);font-weight:800;margin-right:13px}
+
+/* people */
+.team{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:36px 30px;margin-top:50px}
+.team>div{min-width:0}
+.team img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:3px;display:block;margin-bottom:16px}
+.team h3{font-family:var(--sans);font-weight:600;font-size:17px}
+.team .role{font-family:var(--body);font-weight:700;font-size:10px;letter-spacing:2px;text-transform:uppercase;color:var(--emberTx);margin-top:6px}
+.team p{font-size:14.5px;color:var(--mute);margin-top:10px;line-height:1.6}
+
+/* closing band on every page */
+.cta{background:var(--ink);color:var(--cream);padding-block:96px;text-align:center}
+.cta h2{font-family:var(--serif);font-weight:400;font-size:clamp(26px,3.4vw,42px);color:var(--cream);max-width:22ch;margin:0 auto;line-height:1.2;letter-spacing:-.6px}
+.cta .acts{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;margin-top:34px}
+
+@media(max-width:980px){
+  .split{grid-template-columns:1fr;gap:34px}
+  .split.rev>.pic{order:0}
+  .cards,.cards.c2,.cards.c4{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .team{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:700px){
+  .sec{padding-block:72px}
+  .cards,.cards.c2,.cards.c4,.team,.kv,.plist{grid-template-columns:1fr}
+  .kv>div:nth-child(even){border-left:0;padding-left:0}
+  /* a diagram with a phone drawing swaps to it and stays inside the screen.
+     one without still scrolls sideways rather than shrinking to nothing. */
+  .d-wide{display:none}
+  .d-narrow{display:block}
+  .dia{margin-top:40px}
+  .dia:not(:has(.d-narrow)){overflow-x:auto}
+  .dia:not(:has(.d-narrow)) svg{min-width:640px}
+  .quote{padding-left:20px}
 }
 
-const errors = [];
-const warnings = [];
-const repairs = [];
-const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
-const write = (f, s) => fs.writeFileSync(path.join(ROOT, f), s, 'utf8');
+/* insights filter */
+.filter{display:flex;flex-wrap:wrap;gap:9px;margin-top:40px}
+.fb{font-family:var(--body);font-weight:600;font-size:13px;border:1px solid var(--line);background:#fff;
+    color:var(--mute);border-radius:30px;padding:9px 17px;cursor:pointer;transition:.18s}
+.fb:hover{border-color:var(--ember);color:var(--ink)}
+.fb.on{background:var(--ink);border-color:var(--ink);color:var(--cream)}
+.fb:focus-visible{outline:2px solid var(--ember);outline-offset:2px}
+.cards > [hidden]{display:none}
 
-let insights = read('insights.html');
-let insightsDirty = false;
+/* a stage marker that is also a link */
+a.go8{text-decoration:none;border-bottom:1px solid rgba(201,85,42,.45);padding-bottom:2px;transition:.18s}
+a.go8:after{content:" \2192"}
+a.go8:hover{border-color:var(--ember);color:var(--ember)}
+.sec.ink a.go8,.sec.deep a.go8,.sec.pine a.go8{border-color:rgba(244,181,63,.5)}
 
-// Every JPEG in the repo root, so a repair can find the photograph that belongs
-// to a piece rather than inventing one. Scored on shared words with the slug, so
-// insight-lender-memory-repayment.html finds insight-lender-memory-og.jpg.
-const FALLBACK = 'insight-fallback-og.jpg';
-const JPEGS = fs.readdirSync(ROOT)
-  .filter(f => /\.jpe?g$/i.test(f) && !/^og-image\./i.test(f) && f !== FALLBACK);
+a.mail{color:inherit;border-bottom:1.5px solid var(--ember);text-decoration:none}
+a.mail:hover{color:var(--emberTx)}
 
-/*
- * LAST RESORT, added 21 November 2026. A piece with no photograph of its own used
- * to stop the build, and a stopped build froze the whole site. A generic but real
- * documentary photograph keeps the rule (the rule is a real photograph, not a
- * unique one), keeps the site publishing on its days, and the loud report is what
- * gets the proper image made. Shipping a generic photograph is a small cost;
- * freezing the site for a month is not.
- */
-function fallback(minWidth) {
-  const abs = path.join(ROOT, FALLBACK);
-  if (!fs.existsSync(abs)) return null;
-  if (minWidth) { const d = jpegSize(abs); if (!d || d.width < minWidth) return null; }
-  return FALLBACK;
-}
-function words(s) {
-  return ('' + s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ')
-    .filter(w => w.length > 2 && w !== 'insight' && w !== 'html' && w !== 'jpg' && w !== 'jpeg');
-}
-function photoFor(slug, minWidth) {
-  const want = words(slug);
-  let best = null, bestScore = 0;
-  for (const f of JPEGS) {
-    const have = words(f);
-    let score = 0;
-    for (const w of want) if (have.includes(w)) score++;
-    if (score < 2) continue;                       // needs a real name match, not a guess
-    if (minWidth) {
-      const d = jpegSize(path.join(ROOT, f));
-      if (!d || d.width < minWidth) continue;
-    }
-    // prefer the dedicated share image, then the hero, then anything matching
-    if (/-og\.jpe?g$/i.test(f)) score += 2;
-    else if (/-hero\.jpe?g$/i.test(f)) score += 1;
-    if (score > bestScore) { bestScore = score; best = f; }
-  }
-  return best;
-}
+/* insights listing: class names the build gate expects, styled as our cards */
+.cards a.card,.cards div.card{display:block;background:none;border:0;padding:0}
+.cards .lthumb{display:block;aspect-ratio:3/2;overflow:hidden;border-radius:3px;margin-bottom:20px;background:var(--sand)}
+.cards .lthumb img{width:100%;height:100%;object-fit:cover;display:block;margin:0;transition:transform .6s cubic-bezier(.2,.6,.2,1)}
+.cards a.card:hover .lthumb img{transform:scale(1.04)}
+.cards a.card:hover h3{color:var(--emberTx)}
+</style>
+<style>
+.hero.pg{min-height:500px}
+.hero.pg h1{max-width:19ch}
+.hero.pg .w{padding-block:104px 74px}
+.crumb{font-family:var(--body);font-weight:700;font-size:10px;letter-spacing:2.4px;text-transform:uppercase;color:var(--maize);margin-bottom:18px}
+</style>
+</head>
+<body>
+<nav><div class="w">
+  <a href="index.html" aria-label="DNC home"><svg style="height:30px;width:auto;display:block" viewBox="40 54 300 104" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="gs" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F6C24A"/><stop offset="1" stop-color="#EE6C3A"/></linearGradient></defs><path d="M58 104 A42 42 0 0 1 142 104 Z" fill="url(#gs)"/><rect x="46" y="110" width="108" height="7" rx="3.5" fill="#F7F0E2"/><rect x="76" y="123" width="48" height="6" rx="3" fill="#EE6C3A"/><rect x="84" y="134" width="32" height="6" rx="3" fill="#EE6C3A"/><rect x="90" y="145" width="20" height="6" rx="3" fill="#EE6C3A"/><text x="185" y="125" font-family="Sora, Arial, sans-serif" font-weight="700" font-size="50" letter-spacing="3" fill="#F7F0E2">DNC</text></svg></a>
+  <button class="nb" aria-label="Menu" aria-expanded="false"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="3" y1="7" x2="21" y2="7"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="17" x2="21" y2="17"/></svg></button>
+  <div class="nr">
+    <a href="about.html">About</a><a href="what-we-do.html">What We Do</a><a href="approach.html">Approach</a><a href="panjiia.html">Panjiia</a><a href="impact.html">Impact</a><a href="social-impact.html">Social Impact</a><a href="insights.html">Insights</a><a href="partners.html">Partners</a><a class="c" href="contact.html">Contact</a>
+  </div>
+</div></nav>
+<header class="hero pg">
+  <img src="img/h-insights.jpg" alt="A farmer working a maize crop, in black and white">
+  <div class="w">
+    <p class="crumb">Insights</p>
+    <h1>We publish what we learn, including when it is inconvenient.</h1>
+    <p>DNC works at the exact point where maize is bought and a farmer’s financial identity begins. That is a rare, ground level view of smallholder markets, procurement and rural credit, and we would rather contribute what we see than describe ourselves.</p>
+    
+  </div>
+</header>
+<section class="sec cream rv"><div class="w">
+<p class="lab">Why we publish</p>
+<h2 class="ed">An institution earns authority by contributing to what a field understands.</h2>
+<p class="lede">Not by describing itself. Every piece here is built on research we did not fund, sourced so you can check it, and several of them reach conclusions that make our own work harder.</p><div class="filter" role="group" aria-label="Filter insights by subject"><button class="fb on" data-cat="all" aria-pressed="true">All</button><button class="fb" data-cat="Land and credit" aria-pressed="false">Land and credit</button><button class="fb" data-cat="Farmer groups" aria-pressed="false">Farmer groups</button><button class="fb" data-cat="Smallholder lending" aria-pressed="false">Smallholder lending</button><button class="fb" data-cat="Seasonal credit" aria-pressed="false">Seasonal credit</button><button class="fb" data-cat="Agricultural insurance" aria-pressed="false">Agricultural insurance</button><button class="fb" data-cat="Pension design" aria-pressed="false">Pension design</button><button class="fb" data-cat="Farmer registries" aria-pressed="false">Farmer registries</button><button class="fb" data-cat="Food systems" aria-pressed="false">Food systems</button><button class="fb" data-cat="Gender and access" aria-pressed="false">Gender and access</button><button class="fb" data-cat="Rural finance" aria-pressed="false">Rural finance</button><button class="fb" data-cat="Farmer finance" aria-pressed="false">Farmer finance</button></div><div class="cards" id="artgrid" style="margin-top:34px">
+<a class="card" href="insight-land-papers-credit.html" data-cat="Land and credit" style="display:block"><div class="lthumb"><img src="insight-land-papers-credit-og.jpg" alt="Photograph accompanying the insight: A land paper made farmers invest. It did not make banks lend."></div><p class="n">Land and credit</p><h3>A land paper made farmers invest. It did not make banks lend.</h3><p>Tenure security goes up. Long-term investment often goes up. Credit does not move.</p><span class="st8">Read</span></a>
+<a class="card" href="insight-bank-credit-large-farms.html" data-cat="Rural finance" style="display:block"><div class="lthumb"><img src="insight-bank-credit-large-farms-og.jpg" alt="Photograph accompanying the insight: Zambia’s banks lend more to farming than most in Africa. Most of it goes to about 1,500 farms."></div><p class="n">Rural finance</p><h3>Zambia’s banks lend more to farming than most in Africa. Most of it goes to about 1,500 farms.</h3><p>Banks are not lending to a sector. They are lending to whatever in that sector they can see and hold.</p><span class="st8">Read</span></a>
+<a class="card" href="insight-cooperative-register.html" data-cat="Farmer groups" style="display:block"><div class="lthumb"><img src="insight-cooperative-register-og.jpg" alt="Photograph accompanying the insight: Zambia has 139,000 registered cooperatives. About 10,000 file their returns."></div><p class="n">Farmer groups</p><h3>Zambia has 139,000 registered cooperatives. About 10,000 file their returns.</h3><p>The fix is not fewer cooperatives. It is a record of what actually moves through each one, held for each member.</p><span class="st8">Read</span></a>
+<a class="card" href="insight-lender-memory-repayment.html" data-cat="Smallholder lending" style="display:block"><div class="lthumb"><img src="img/art-lender.jpg" alt="Photograph accompanying the insight: Smallholder lending asks neighbours to enforce repayment. In Malawi, a lender’s memory did the work."></div><p class="n">Smallholder lending</p><h3>Smallholder lending asks neighbours to enforce repayment. In Malawi, a lender’s memory did the work.</h3><p>What changed when the lender could remember who had paid.</p><span class="st8">Read</span></a>
+<a class="card" href="insight-hungry-season-labour.html" data-cat="Seasonal credit" style="display:block"><div class="lthumb"><img src="img/art1.jpg" alt="Photograph accompanying the insight: In the hungry season, Zambian farmers sell their labour to eat. One trial showed what happens when they do not ha"></div><p class="n">Seasonal credit</p><h3>In the hungry season, Zambian farmers sell their labour to eat. One trial showed what happens when they do not have to.</h3><p>A Zambian trial shows hungry-season loans move labour back to the household’s own farm.</p><span class="st8">Read</span></a>
+<a class="card" href="insight-drought-cover-and-the-loan.html" data-cat="Agricultural insurance" style="display:block"><div class="lthumb"><img src="img/art3.jpg" alt="Photograph accompanying the insight: Zambia insures a million farmers against drought. The cover was never built to protect a loan."></div><p class="n">Agricultural insurance</p><h3>Zambia insures a million farmers against drought. The cover was never built to protect a loan.</h3><p>The cover is sized to the input subsidy and paid to the farmer, so a lender cannot count on it.</p><span class="st8">Read</span></a>
+<a class="card" href="insight-pension-seasonal-farmer.html" data-cat="Pension design" style="display:block"><div class="lthumb"><img src="img/p-market.jpg" alt="Photograph accompanying the insight: One pension scheme reached eighty million people. Another reached a hundred thousand. Both miss the smallholder f"></div><p class="n">Pension design</p><h3>One pension scheme reached eighty million people. Another reached a hundred thousand. Both miss the smallholder farmer.</h3><p>What flexible contributions did, and did not, change.</p><span class="st8">Read</span></a>
+<a class="card" href="insight-farmer-registries-lender.html" data-cat="Farmer registries" style="display:block"><div class="lthumb"><img src="img/ch2.jpg" alt="Photograph accompanying the insight: The registry knows who the farmer is. The lender needs to know what was sold."></div><p class="n">Farmer registries</p><h3>The registry knows who the farmer is. The lender needs to know what was sold.</h3><p>Identity and activity are different problems, and only one of them has been solved.</p><span class="st8">Read</span></a>
+<a class="card" href="insight-food-loss-index.html" data-cat="Food systems" style="display:block"><div class="lthumb"><img src="img/ch3.jpg" alt="Photograph accompanying the insight: The world set out to halve food loss. The number moved the other way."></div><p class="n">Food systems</p><h3>The world set out to halve food loss. The number moved the other way.</h3><p>What the index measures, and what it quietly leaves out.</p><span class="st8">Read</span></a>
+<a class="card" href="insight-same-land-smaller-harvest.html" data-cat="Gender and access" style="display:block"><div class="lthumb"><img src="img/art2.jpg" alt="Photograph accompanying the insight: Same land, smaller harvest: the gender gap in farming is a gap in access"></div><p class="n">Gender and access</p><h3>Same land, smaller harvest: the gender gap in farming is a gap in access</h3><p>On the same size of land a woman grows less, and the reason is access, not ability.</p><span class="st8">Read</span></a>
+<a class="card" href="insight-warehouse-receipts.html" data-cat="Rural finance" style="display:block"><div class="lthumb"><img src="img/p-store.jpg" alt="Photograph accompanying the insight: Warehouse receipts were meant to bank Africa’s farmers. Mostly, they bank its traders."></div><p class="n">Rural finance</p><h3>Warehouse receipts were meant to bank Africa’s farmers. Mostly, they bank its traders.</h3><p>Two decades of records show who really uses them, and what has to come first.</p><span class="st8">Read</span></a>
+<a class="card" href="insight-smallholders-invisible.html" data-cat="Farmer finance" style="display:block"><div class="lthumb"><img src="img/pil4.jpg" alt="Photograph accompanying the insight: Zambia’s smallholders are not too risky to bank. They are invisible."></div><p class="n">Farmer finance</p><h3>Zambia’s smallholders are not too risky to bank. They are invisible.</h3><p>Why so few reach formal credit, and what would actually change it.</p><span class="st8">Read</span></a>
+</div>
+</div></section>
+<section class="cta rv"><div class="w"><h2>Want to be told when we publish?</h2><div class="acts"><a class="btn" href="contact.html">Get in touch</a></div></div></section>
+<footer><div class="w">
+  <div class="t">
+    <div><svg style="height:36px;width:auto;display:block" viewBox="40 54 300 104" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="gf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F6C24A"/><stop offset="1" stop-color="#EE6C3A"/></linearGradient></defs><path d="M58 104 A42 42 0 0 1 142 104 Z" fill="url(#gf)"/><rect x="46" y="110" width="108" height="7" rx="3.5" fill="#F7F0E2"/><rect x="76" y="123" width="48" height="6" rx="3" fill="#EE6C3A"/><rect x="84" y="134" width="32" height="6" rx="3" fill="#EE6C3A"/><rect x="90" y="145" width="20" height="6" rx="3" fill="#EE6C3A"/><text x="185" y="125" font-family="Sora, Arial, sans-serif" font-weight="700" font-size="50" letter-spacing="3" fill="#F7F0E2">DNC</text></svg><p style="font-family:var(--serif);font-style:italic;color:var(--maize);font-size:15px;margin-top:12px">Dare to Dream</p></div>
+    <div class="cols">
+      <div><h4>Company</h4><a href="#">About</a><a href="#">What we do</a><a href="#">Approach</a><a href="#">Impact</a></div>
+      <div><h4>Panjiia</h4><a href="#">The platform</a><a href="#">Build status</a></div>
+      <div><h4>Research</h4><a href="#">All insights</a><a href="#">Farmer finance</a></div>
+      <div><h4>Involvement</h4><a href="#">Partners</a><a href="#">Careers</a><a href="#">Contact</a></div>
+    </div>
+  </div>
+  <div class="base"><span>&copy; 2026 Daka Ntembe Corporation. DNC is a trading name of Daka Ntembe Corporation Limited.</span><span>Petauke, Eastern Province, Zambia</span></div>
+</div></footer><script>
+(function(){
+  var g=document.getElementById('artgrid'); if(!g) return;
+  var btns=document.querySelectorAll('.fb');
+  btns.forEach(function(b){
+    b.addEventListener('click',function(){
+      var c=b.dataset.cat;
+      btns.forEach(function(x){x.classList.toggle('on',x===b);x.setAttribute('aria-pressed',x===b?'true':'false');});
+      Array.prototype.forEach.call(g.children,function(card){
+        card.hidden = !(c==='all' || card.dataset.cat===c);
+      });
+    });
+  });
+})();
+</script>
 
-const slugs = [...new Set([...insights.matchAll(/href="(insight-[a-z0-9-]+\.html)"/g)].map(m => m[1]))];
-if (!slugs.length) errors.push('insights.html: no insight pages linked, the listing looks broken');
-
-for (const slug of slugs) {
-  let page = read(slug);
-  let pageDirty = false;
-
-  const ogRaw = (page.match(/<meta property="og:image" content="([^"]*)"/) || [])[1] || '';
-  const ogFile = ogRaw.replace(/^https?:\/\/[^/]+\//, '');
-  const ogIsPhoto = /\.jpe?g$/i.test(ogFile) && !/^og-image\./i.test(ogFile)
-    && fs.existsSync(path.join(ROOT, ogFile));
-  const desc = (page.match(/<meta property="og:description" content="([^"]*)"/) || [])[1] || '';
-  const title = (page.match(/<meta property="og:title" content="([^"]*)"/) || [])[1] || slug;
-
-  // ---- 1. the listing card thumbnail ----
-  const cardRe = new RegExp(`<a class="card" href="${slug.replace(/[.]/g, '\\.')}"[\\s\\S]*?</a>`);
-  const card = insights.match(cardRe);
-  if (!card) { errors.push(`${slug}: linked from insights.html but no card markup found`); }
-  else {
-    const thumbRe = /<div class="lthumb"[\s\S]*?<\/div>/;
-    const thumb = card[0].match(thumbRe);
-    const label = `${slug}: listing card`;
-    if (!thumb) errors.push(`${label} has no .lthumb thumbnail`);
-    else if (LEGACY_CARD.has(slug)) warnings.push(`${label} is a pre-rule treatment awaiting retrofit`);
-    else {
-      const img = /<svg/i.test(thumb[0]) ? null : thumb[0].match(/<img\b[^>]*>/i);
-      const src = img ? ((img[0].match(/src="([^"]*)"/) || [])[1] || '') : '';
-      const alt = img ? ((img[0].match(/alt="([^"]*)"/) || [])[1] || '') : '';
-      const srcOk = /^data:image\/(jpeg|jpg)/i.test(src) || /\.jpe?g$/i.test(src);
-      const altOk = alt.trim().length >= 15;
-
-      if (img && srcOk && altOk) {
-        // compliant, nothing to do
-      } else {
-        // REPAIR. Use the piece's own share photograph if it has one, else the
-        // best-matching photograph in the repo. Only refuse if there is none.
-        let photo = ogIsPhoto ? ogFile : photoFor(slug, 0);
-        let usedFallback = false;
-        if (!photo) { photo = fallback(0); usedFallback = !!photo; }
-        if (!photo) {
-          if (!img) errors.push(`${label} is a generated SVG or has no <img>, and this piece has no photograph in the repo to repair it with. Add a documentary photograph.`);
-          else if (!srcOk) errors.push(`${label} src is not a photograph (got "${src.slice(0, 40)}") and there is no photograph for this piece to repair it with.`);
-          else errors.push(`${label} needs descriptive alt text (got "${alt}") and no replacement photograph was found.`);
-        } else {
-          const newAlt = altOk ? alt
-            : (desc ? desc.replace(/"/g, '&quot;').split(/(?<=\.)\s/)[0].slice(0, 150)
-                    : 'Documentary photograph from the Insight: ' + title.replace(/"/g, '&quot;'));
-          const newThumb = `<div class="lthumb"><img src="${photo}" alt="${newAlt}" loading="lazy" decoding="async"></div>`;
-          const fixedCard = card[0].replace(thumbRe, newThumb);
-          insights = insights.replace(card[0], fixedCard);
-          insightsDirty = true;
-          repairs.push(`${label} rebuilt on ${photo}` + (altOk ? '' : ', alt text taken from the share description') + (usedFallback ? '. THIS IS THE GENERIC FALLBACK PHOTOGRAPH, not this piece\'s own. Make it a real one.' : ''));
-        }
-      }
-    }
-  }
-
-  // ---- 2. the share image ----
-  const label = `${slug}: share image`;
-  if (!ogRaw) {
-    errors.push(`${label} has no og:image and the page markup cannot be repaired safely`);
-  } else if (LEGACY_OG.has(slug)) {
-    warnings.push(`${label} is a pre-rule fallback awaiting retrofit`);
-  } else {
-    const generic = /^og-image\.(png|jpe?g)$/i.test(ogFile);
-    const notJpeg = !/\.jpe?g$/i.test(ogFile);
-    const missing = !fs.existsSync(path.join(ROOT, ogFile));
-
-    if (generic || notJpeg || missing) {
-      // REPAIR. A share image must be this piece's own photograph at 1200x630.
-      let photo = photoFor(slug, 1200);
-      let usedFallback = false;
-      if (!photo) { photo = fallback(1200); usedFallback = !!photo; }
-      if (!photo) {
-        if (generic) errors.push(`${label} falls back to the generic ${ogFile}, and this piece has no photograph of at least 1200 wide to repair it with. Every Insight needs its own photograph at 1200x630.`);
-        else if (notJpeg) errors.push(`${label} is "${ogFile}". A photographic share image is a JPEG; a PNG here usually means a rendered graphic, and no photograph was found to replace it.`);
-        else errors.push(`${label} points at ${ogFile}, which is not in the repo, and no replacement photograph was found.`);
-      } else {
-        const dim = jpegSize(path.join(ROOT, photo));
-        const abs = 'https://www.dakantembe.com/' + photo;
-        page = page.split(ogRaw).join(abs);
-        page = page.replace(/<meta property="og:image:type" content="[^"]*"/,
-          '<meta property="og:image:type" content="image/jpeg"');
-        if (dim) {
-          page = page.replace(/<meta property="og:image:width" content="[^"]*"/,
-            `<meta property="og:image:width" content="${dim.width}"`);
-          page = page.replace(/<meta property="og:image:height" content="[^"]*"/,
-            `<meta property="og:image:height" content="${dim.height}"`);
-        }
-        pageDirty = true;
-        repairs.push(`${label} repointed to ${photo}` + (dim ? ` (${dim.width}x${dim.height})` : '') + (usedFallback ? '. THIS IS THE GENERIC FALLBACK PHOTOGRAPH, not this piece\'s own. Make it a real one.' : ''));
-      }
-    } else {
-      // compliant file, so only the declared dimensions and the twitter tag can be wrong
-      const dim = jpegSize(path.join(ROOT, ogFile));
-      if (!dim) warnings.push(`${label} could not be measured, dimensions not verified`);
-      else {
-        if (dim.width < 1200 || dim.height < 600)
-          errors.push(`${label} is ${dim.width}x${dim.height}. A large share card needs at least 1200x600.`);
-        for (const [tag, want] of [['og:image:width', dim.width], ['og:image:height', dim.height]]) {
-          const got = (page.match(new RegExp(`<meta property="${tag}" content="([^"]*)"`)) || [])[1];
-          if (got === undefined) { errors.push(`${label} is missing ${tag}`); }
-          else if (Number(got) !== want) {
-            page = page.replace(new RegExp(`<meta property="${tag}" content="[^"]*"`),
-              `<meta property="${tag}" content="${want}"`);
-            pageDirty = true;
-            repairs.push(`${label} ${tag} corrected from ${got} to ${want}`);
-          }
-        }
-      }
-    }
-
-    // twitter:image must match whatever og:image now is
-    const ogNow = (page.match(/<meta property="og:image" content="([^"]*)"/) || [])[1] || '';
-    const tw = (page.match(/<meta name="twitter:image" content="([^"]*)"/) || [])[1];
-    if (tw === undefined) errors.push(`${label} has no twitter:image`);
-    else if (tw !== ogNow) {
-      page = page.replace(/<meta name="twitter:image" content="[^"]*"/,
-        `<meta name="twitter:image" content="${ogNow}"`);
-      pageDirty = true;
-      repairs.push(`${label} twitter:image aligned to og:image`);
-    }
-  }
-
-  if (pageDirty) write(slug, page);
-}
-
-if (insightsDirty) write('insights.html', insights);
-
-const say = s => process.stdout.write(s + '\n');
-say(`\nDNC image rule: checked ${slugs.length} insight pages`);
-warnings.forEach(w => say(`  pending retrofit: ${w}`));
-
-if (repairs.length) {
-  say('\nREPAIRED IN THIS BUILD, so the deploy is correct but the source is not:\n');
-  repairs.forEach(r => say(`  fixed ${r}`));
-  say('\nThe site is publishing. Correct these at source so the repair is not needed again.');
-}
-
-if (errors.length) {
-  say('\nBUILD STOPPED. These pieces breach the Editorial Design Standard hard rule');
-  say('(2026-08-29) and there was no photograph available to repair them with:\n');
-  errors.forEach(e => say(`  x ${e}`));
-  say('\nAdd a real documentary photograph for the piece, or if it genuinely predates');
-  say('the rule add it to the retrofit allowlist in tools/check-insight-images.js with');
-  say('a dated comment. Nothing else about the site is wrong; one piece is holding it.\n');
-  process.exit(1);
-}
-
-if (!repairs.length) say('  all listing cards and share images are photograph-based\n');
-else say('');
+<script>
+(function(){var b=document.querySelector("nav"),t=b&&b.querySelector(".nb");if(b&&t){function c(){b.classList.remove("open");t.setAttribute("aria-expanded","false");}
+t.addEventListener("click",function(e){e.stopPropagation();var o=b.classList.toggle("open");t.setAttribute("aria-expanded",o?"true":"false");});
+document.addEventListener("click",function(e){if(b.classList.contains("open")&&!b.contains(e.target))c();});
+b.querySelectorAll(".nr a").forEach(function(a){a.addEventListener("click",c);});
+document.addEventListener("keydown",function(e){if(e.key==="Escape")c();});}
+var els=document.querySelectorAll('.rv');
+if('IntersectionObserver' in window){var io=new IntersectionObserver(function(en){en.forEach(function(x){if(x.isIntersecting){x.target.classList.add('in');io.unobserve(x.target);}})},{threshold:.08});
+els.forEach(function(e){io.observe(e)});setTimeout(function(){els.forEach(function(e){e.classList.add('in')})},2200);}
+else{els.forEach(function(e){e.classList.add('in')});}
+})();
+</script>
+</body></html>
